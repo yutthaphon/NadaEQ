@@ -2053,7 +2053,7 @@ dependencies = [
 
 [[package]]
 name = "nada-audio"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "log",
  "nada-core",
@@ -2071,7 +2071,7 @@ dependencies = [
 
 [[package]]
 name = "nada-core"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "nada-dsp"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "hound",
  "log",
@@ -2094,7 +2094,7 @@ dependencies = [
 
 [[package]]
 name = "nada-eq"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "log",
  "nada-audio",
@@ -2107,6 +2107,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-autostart",
  "tauri-plugin-global-shortcut",
+ "windows",
 ]
 
 [[package]]

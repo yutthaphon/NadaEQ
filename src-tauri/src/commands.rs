@@ -7,8 +7,14 @@ use nada_core::{
 use nada_dsp::eq::eval_profile_response_db;
 use nada_dsp::hrtf::inspect_custom_hrtf_file;
 use std::path::Path;
-use tauri::{AppHandle, State, ipc::Response};
+use tauri::{AppHandle, Manager, State, ipc::Response};
 use tauri_plugin_autostart::ManagerExt;
+
+#[derive(serde::Serialize)]
+pub struct SnapshotDelta {
+    pub seq: u64,
+    pub snapshot: EngineSnapshot,
+}
 
 #[tauri::command]
 pub fn get_initial_tab(state: State<'_, AppState>) -> String {
@@ -18,6 +24,17 @@ pub fn get_initial_tab(state: State<'_, AppState>) -> String {
 #[tauri::command]
 pub fn get_engine_snapshot(state: State<'_, AppState>) -> EngineSnapshot {
     state.engine.snapshot()
+}
+
+#[tauri::command]
+pub fn get_engine_snapshot_delta(
+    state: State<'_, AppState>,
+    last_seq: u64,
+) -> Option<SnapshotDelta> {
+    state
+        .engine
+        .snapshot_if_changed(last_seq)
+        .map(|(seq, snapshot)| SnapshotDelta { seq, snapshot })
 }
 
 #[tauri::command]
@@ -167,6 +184,27 @@ pub fn reset_hearing_dose(state: State<'_, AppState>) {
 #[tauri::command]
 pub fn set_visualizer_active(state: State<'_, AppState>, active: bool) {
     state.engine.set_visualizer_active(active);
+}
+
+#[tauri::command]
+pub fn set_rta_active(state: State<'_, AppState>, active: bool) {
+    state.engine.set_rta_active(active);
+}
+
+/// Immediately collapse Studio window to Zero-WebView Tray (`0 MB` WebView2 RAM) while keeping
+/// the pure-Rust audio DSP engine & System Tray active.
+#[tauri::command]
+pub fn minimize_to_tray(app: AppHandle, state: State<'_, AppState>) {
+    state.engine.set_visualizer_active(false);
+    state.engine.set_rta_active(false);
+    if let Some(win) = app.get_webview_window("main") {
+        if state.engine.config().destroy_webview_on_close {
+            let _ = win.destroy();
+        } else {
+            let _ = win.hide();
+        }
+    }
+    crate::schedule_working_set_trim(350);
 }
 
 #[tauri::command]

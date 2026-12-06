@@ -23,7 +23,7 @@ use parking_lot::{Mutex, RwLock};
 use session_manager::{FastMeterPoller, SessionScanner};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use wasapi::{DeviceEnumerator, DeviceEventCallbacks, Direction};
@@ -124,6 +124,8 @@ pub struct AudioEngine {
     pid_root_map: Arc<RwLock<HashMap<u32, u32>>>,
     learned_reference: Arc<RwLock<[f32; nada_core::AUTOEQ_RT_BAND_COUNT]>>,
     visualizer_active: Arc<AtomicBool>,
+    rta_active: Arc<AtomicBool>,
+    snapshot_seq: AtomicU64,
     test_signal_enabled: Arc<AtomicBool>,
     global_bypass: Arc<AtomicBool>,
     device_dirty: Arc<AtomicBool>,
@@ -139,11 +141,13 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn start(initial_config: GlobalConfig) -> Arc<Self> {
-        // Recover any orphaned virtual-sink state from a prior crash or power cut
-        SafeExitWatchdog::recover_orphaned_state_on_startup();
+        // Recover any orphaned virtual-sink state from a prior crash or power cut on an isolated
+        // MTA worker thread so the Tauri GUI main thread stays clean STA for `OleInitialize`!
+        let _ = thread::spawn(SafeExitWatchdog::recover_orphaned_state_on_startup).join();
 
         let global_bypass = Arc::new(AtomicBool::new(initial_config.global_bypass));
         let visualizer_active = Arc::new(AtomicBool::new(true));
+        let rta_active = Arc::new(AtomicBool::new(true));
         let test_signal_enabled = Arc::new(AtomicBool::new(false));
         let device_dirty = Arc::new(AtomicBool::new(true));
         let reset_dose_flag = Arc::new(AtomicBool::new(false));
@@ -182,6 +186,8 @@ impl AudioEngine {
             pid_root_map: Arc::new(RwLock::new(HashMap::new())),
             learned_reference: Arc::new(RwLock::new([0.0; nada_core::AUTOEQ_RT_BAND_COUNT])),
             visualizer_active,
+            rta_active,
+            snapshot_seq: AtomicU64::new(1),
             test_signal_enabled,
             global_bypass,
             device_dirty,
@@ -224,13 +230,31 @@ impl AudioEngine {
         self.snapshot.read().clone()
     }
 
+    pub fn snapshot_seq(&self) -> u64 {
+        self.snapshot_seq.load(Ordering::Relaxed)
+    }
+
+    pub fn snapshot_if_changed(&self, last_seq: u64) -> Option<(u64, EngineSnapshot)> {
+        let cur = self.snapshot_seq.load(Ordering::Relaxed);
+        if cur == last_seq {
+            None
+        } else {
+            Some((cur, self.snapshot.read().clone()))
+        }
+    }
+
     pub fn set_visualizer_active(&self, active: bool) {
         self.visualizer_active.store(active, Ordering::Relaxed);
+    }
+
+    pub fn set_rta_active(&self, active: bool) {
+        self.rta_active.store(active, Ordering::Relaxed);
     }
 
     pub fn set_test_signal(&self, enabled: bool) -> bool {
         self.test_signal_enabled.store(enabled, Ordering::Relaxed);
         self.snapshot.write().test_signal_active = enabled;
+        self.snapshot_seq.fetch_add(1, Ordering::Relaxed);
         enabled
     }
 
@@ -255,7 +279,7 @@ impl AudioEngine {
     pub fn encode_visualizer_binary(&self) -> Vec<u8> {
         let snap = self.telemetry.read();
         let meters = self.app_meters.read();
-        snap.encode_binary(&meters)
+        snap.encode_binary_slim(&meters, self.rta_active.load(Ordering::Relaxed))
     }
 
     /// Mutate global config, persist atomically, and push DSP updates immediately to RT workers.
@@ -932,7 +956,7 @@ impl AudioEngine {
                 }
             };
 
-            *self.snapshot.write() = EngineSnapshot {
+            let new_snap = EngineSnapshot {
                 engine_mode: cfg_snap.engine_mode,
                 virtual_sink_id: cfg_snap.virtual_sink_id.clone(),
                 active_primary_device_id: effective_primary_id,
@@ -948,6 +972,14 @@ impl AudioEngine {
                 active_autoswitch_rule: active_autoswitch_label,
                 status_message,
             };
+            let changed = {
+                let guard = self.snapshot.read();
+                snapshot_meaningfully_changed(&guard, &new_snap)
+            };
+            *self.snapshot.write() = new_snap;
+            if changed {
+                self.snapshot_seq.fetch_add(1, Ordering::Relaxed);
+            }
 
             // Sleep 200ms in short 50ms chunks so newly playing apps, hot-plug & shutdown wake up fast
             for _ in 0..4 {
@@ -970,6 +1002,7 @@ impl AudioEngine {
             INTERNAL_SAMPLE_RATE as f32,
             Arc::clone(&self.visualizer_active),
         );
+        analyzer.set_rta_flag(Arc::clone(&self.rta_active));
         let mut passive_preview_dsp = DeviceMasterPipeline::new(
             INTERNAL_SAMPLE_RATE as f32,
             DeviceProfile::new("preview", "Preview"),
@@ -1231,7 +1264,11 @@ impl AudioEngine {
             }
 
             // Refresh FFT + Scope & publish binary TelemetrySnapshot at ~83 Hz (every 12 ms)
-            if pushed_audio && now.duration_since(last_vis_publish) >= Duration::from_millis(12) {
+            // Skip completely when UI window is hidden or destroyed in Zero-WebView Tray mode!
+            if pushed_audio
+                && self.visualizer_active.load(Ordering::Relaxed)
+                && now.duration_since(last_vis_publish) >= Duration::from_millis(12)
+            {
                 analyzer.refresh_spectrum_and_scope();
                 *self.telemetry.write() = analyzer.snapshot().clone();
                 last_vis_publish = now;
@@ -1275,6 +1312,42 @@ impl AudioEngine {
             }
         }
     }
+}
+
+/// Compare structural `EngineSnapshot` fields while ignoring minor float jitter on `peak_level`
+/// (which already streams at 60 Hz via binary `appMeters`), so unchanged polls return `None` over IPC.
+fn snapshot_meaningfully_changed(a: &EngineSnapshot, b: &EngineSnapshot) -> bool {
+    if a.engine_mode != b.engine_mode
+        || a.virtual_sink_id != b.virtual_sink_id
+        || a.active_primary_device_id != b.active_primary_device_id
+        || a.active_primary_device_name != b.active_primary_device_name
+        || a.global_bypass != b.global_bypass
+        || a.watchdog_armed != b.watchdog_armed
+        || a.test_signal_active != b.test_signal_active
+        || a.foreground_exe != b.foreground_exe
+        || a.active_autoswitch_rule != b.active_autoswitch_rule
+        || a.status_message != b.status_message
+        || (a.mic_vad_probability - b.mic_vad_probability).abs() > 0.04
+        || a.devices != b.devices
+        || a.capture_devices != b.capture_devices
+        || a.active_apps.len() != b.active_apps.len()
+    {
+        return true;
+    }
+    for (x, y) in a.active_apps.iter().zip(b.active_apps.iter()) {
+        if x.pid != y.pid
+            || x.exe_name != y.exe_name
+            || x.display_name != y.display_name
+            || x.active_output_device_id != y.active_output_device_id
+            || x.active_output_name != y.active_output_name
+            || x.is_fallback != y.is_fallback
+            || x.is_playing != y.is_playing
+            || x.rule != y.rule
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Generates a rich multi-band studio musical test signal (sub-bass kick pulse, warm stereo chord,

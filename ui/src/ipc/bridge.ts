@@ -25,8 +25,17 @@ export async function getInitialTab(): Promise<string> {
   return invoke<string>('get_initial_tab');
 }
 
+export interface SnapshotDelta {
+  seq: number;
+  snapshot: EngineSnapshot;
+}
+
 export async function getEngineSnapshot(): Promise<EngineSnapshot> {
   return invoke<EngineSnapshot>('get_engine_snapshot');
+}
+
+export async function getEngineSnapshotDelta(lastSeq: number): Promise<SnapshotDelta | null> {
+  return invoke<SnapshotDelta | null>('get_engine_snapshot_delta', { lastSeq });
 }
 
 export async function getGlobalConfig(): Promise<GlobalConfig> {
@@ -130,6 +139,14 @@ export async function resetHearingDose(): Promise<void> {
 
 export async function setVisualizerActive(active: boolean): Promise<void> {
   return invoke<void>('set_visualizer_active', { active });
+}
+
+export async function setRtaActive(active: boolean): Promise<void> {
+  return invoke<void>('set_rta_active', { active });
+}
+
+export async function minimizeToTray(): Promise<void> {
+  return invoke<void>('minimize_to_tray');
 }
 
 export async function setTestSignal(enabled: boolean): Promise<boolean> {

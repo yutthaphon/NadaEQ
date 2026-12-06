@@ -320,7 +320,21 @@ impl Default for TelemetrySnapshot {
 impl TelemetrySnapshot {
     /// Pack into compact raw Little-Endian binary frame (`NadaVisFrame`, magic `0x4144414E` "NADA", 36-byte header).
     pub fn encode_binary(&self, app_meters: &[(u32, f32, f32, f32)]) -> Vec<u8> {
-        let fft_bins = self.spectrum_pre_db.len().min(u16::MAX as usize);
+        self.encode_binary_slim(app_meters, true)
+    }
+
+    /// Pack into raw binary frame, optionally omitting the 3x256 RTA spectrum arrays (-3,072 bytes)
+    /// when the EQ & AutoEQ Studio tab is not visible.
+    pub fn encode_binary_slim(
+        &self,
+        app_meters: &[(u32, f32, f32, f32)],
+        include_rta: bool,
+    ) -> Vec<u8> {
+        let fft_bins = if include_rta {
+            self.spectrum_pre_db.len().min(u16::MAX as usize)
+        } else {
+            0
+        };
         let scope_len = self.scope_pre.len().min(u16::MAX as usize);
         let autoeq_bands = self.autoeq_live_gains_db.len();
         let wf_cols = self.rgb_waveform_columns.len().min(VIS_WAVEFORM_HISTORY);

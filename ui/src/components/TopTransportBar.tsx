@@ -1,5 +1,15 @@
 import React from 'react';
-import { Activity, Download, ShieldAlert, ShieldCheck, Power, Sliders, Waves, Zap } from 'lucide-react';
+import {
+  Activity,
+  Download,
+  Minimize2,
+  Power,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
+  Waves,
+  Zap,
+} from 'lucide-react';
 import type { DecodedVisFrame, EngineMode, EngineSnapshot, GlobalConfig } from '../types/nada';
 
 interface Props {
@@ -19,6 +29,7 @@ interface Props {
   onChangeMode: (mode: EngineMode, sinkId: string | null) => void;
   onInstallDriver: () => void;
   onResetDose: () => void;
+  onMinimizeToTray: () => void;
 }
 
 export function extractHudMetrics(frame: DecodedVisFrame | null) {
@@ -53,6 +64,7 @@ export const TopTransportBar: React.FC<Props> = ({
   onChangeMode,
   onInstallDriver,
   onResetDose,
+  onMinimizeToTray,
 }) => {
   const virtualCandidates = snapshot.devices.filter((d) => d.is_virtual_candidate);
 
@@ -72,7 +84,7 @@ export const TopTransportBar: React.FC<Props> = ({
         {/* Safe Engine Mode Switcher */}
         <select
           className="studio-select"
-          style={{ maxWidth: 185 }}
+          style={{ maxWidth: 168 }}
           value={config.engine_mode}
           onChange={(e) => onChangeMode(e.target.value as EngineMode, config.virtual_sink_id)}
           title="โหมดทำงานของระบบเสียง"
@@ -86,7 +98,7 @@ export const TopTransportBar: React.FC<Props> = ({
         {/* Virtual Sink Selector */}
         <select
           className="studio-select"
-          style={{ maxWidth: 165 }}
+          style={{ maxWidth: 152 }}
           value={config.virtual_sink_id ?? ''}
           onChange={(e) => {
             const id = e.target.value || null;
@@ -180,7 +192,7 @@ export const TopTransportBar: React.FC<Props> = ({
       <div className="telemetry-strip">
         <div className="telemetry-cell">
           <span className="telemetry-label">Output</span>
-          <span className="telemetry-val mono" style={{ maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span className="telemetry-val mono" style={{ maxWidth: 108, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {snapshot.active_primary_device_name}
           </span>
         </div>
@@ -206,6 +218,14 @@ export const TopTransportBar: React.FC<Props> = ({
         >
           {visHud.hearingWarning ? <ShieldAlert size={12} /> : <ShieldCheck size={12} />}
           <span className="mono">Dose {visHud.dosePct.toFixed(1)}%</span>
+        </button>
+        <button
+          className="btn btn-sm"
+          onClick={onMinimizeToTray}
+          title="พับหน้าต่างลง System Tray แบบประหยัดหน่วยความจำสูงสุด (คืน RAM หน้าจอ WebView2 เหลือ 0 MB โดยที่ระบบเสียง EQ / ViPER FX ยังทำงานต่อปกติ 100%)"
+        >
+          <Minimize2 size={12} />
+          <span className="mono">0 MB Tray</span>
         </button>
       </div>
     </header>

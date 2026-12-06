@@ -18,11 +18,13 @@ pub fn attach_close_to_tray_handler(window: &WebviewWindow) {
             }
             api.prevent_close();
             state.engine.set_visualizer_active(false);
+            state.engine.set_rta_active(false);
             if state.engine.config().destroy_webview_on_close {
                 let _ = win_clone.destroy();
             } else {
                 let _ = win_clone.hide();
             }
+            crate::schedule_working_set_trim(350);
         }
     });
 }
@@ -41,13 +43,15 @@ pub fn ensure_main_window(app: &AppHandle) {
 
     if let Ok(win) = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("NadaEQ — Real-Time Audio Studio & Per-App Router")
-        .inner_size(1240.0, 820.0)
-        .min_inner_size(960.0, 640.0)
+        .inner_size(1220.0, 760.0)
+        .min_inner_size(860.0, 600.0)
+        .additional_browser_args(crate::WEBVIEW_DIET_ARGS)
         .center()
         .build()
     {
         attach_close_to_tray_handler(&win);
         let _ = win.set_focus();
+        crate::schedule_working_set_trim(2500);
     }
 }
 

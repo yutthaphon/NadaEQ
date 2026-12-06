@@ -24,6 +24,7 @@ pub fn vis_bin_frequency(bin: usize) -> f32 {
 pub struct RealtimeAnalyzer {
     sample_rate: f32,
     active_flag: Arc<AtomicBool>,
+    rta_flag: Arc<AtomicBool>,
     fft: Arc<dyn RealToComplex<f32>>,
     hann_window: Vec<f32>,
     fft_in: Vec<f32>,
@@ -126,6 +127,7 @@ impl RealtimeAnalyzer {
         Self {
             sample_rate,
             active_flag,
+            rta_flag: Arc::new(AtomicBool::new(true)),
             fft,
             hann_window,
             fft_in,
@@ -152,6 +154,10 @@ impl RealtimeAnalyzer {
             post_bins_scratch: [-96.0; VIS_FFT_BINS],
             snapshot: TelemetrySnapshot::default(),
         }
+    }
+
+    pub fn set_rta_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.rta_flag = flag;
     }
 
     pub fn update_hearing_config(&mut self, cfg: HearingSafetyConfig) {
@@ -279,28 +285,30 @@ impl RealtimeAnalyzer {
             return;
         }
 
-        self.compute_log_spectrum_from_pre();
-        self.compute_log_spectrum_from_post();
+        if self.rta_flag.load(Ordering::Relaxed) {
+            self.compute_log_spectrum_from_pre();
+            self.compute_log_spectrum_from_post();
 
-        for i in 0..VIS_FFT_BINS {
-            // Fast attack (0.65), smooth visual decay (0.28)
-            let p_pre = self.pre_bins_scratch[i];
-            let prev_pre = self.snapshot.spectrum_pre_db[i];
-            let a_pre = if p_pre > prev_pre { 0.65 } else { 0.28 };
-            self.snapshot.spectrum_pre_db[i] = prev_pre + (p_pre - prev_pre) * a_pre;
+            for i in 0..VIS_FFT_BINS {
+                // Fast attack (0.65), smooth visual decay (0.28)
+                let p_pre = self.pre_bins_scratch[i];
+                let prev_pre = self.snapshot.spectrum_pre_db[i];
+                let a_pre = if p_pre > prev_pre { 0.65 } else { 0.28 };
+                self.snapshot.spectrum_pre_db[i] = prev_pre + (p_pre - prev_pre) * a_pre;
 
-            let p_post = self.post_bins_scratch[i];
-            let prev_post = self.snapshot.spectrum_post_db[i];
-            let a_post = if p_post > prev_post { 0.65 } else { 0.28 };
-            let smoothed = prev_post + (p_post - prev_post) * a_post;
-            self.snapshot.spectrum_post_db[i] = smoothed;
+                let p_post = self.post_bins_scratch[i];
+                let prev_post = self.snapshot.spectrum_post_db[i];
+                let a_post = if p_post > prev_post { 0.65 } else { 0.28 };
+                let smoothed = prev_post + (p_post - prev_post) * a_post;
+                self.snapshot.spectrum_post_db[i] = smoothed;
 
-            // Peak hold with gentle gravity decay
-            if smoothed >= self.snapshot.peak_hold_db[i] {
-                self.snapshot.peak_hold_db[i] = smoothed;
-            } else {
-                self.snapshot.peak_hold_db[i] =
-                    (self.snapshot.peak_hold_db[i] - 0.35).max(smoothed);
+                // Peak hold with gentle gravity decay
+                if smoothed >= self.snapshot.peak_hold_db[i] {
+                    self.snapshot.peak_hold_db[i] = smoothed;
+                } else {
+                    self.snapshot.peak_hold_db[i] =
+                        (self.snapshot.peak_hold_db[i] - 0.35).max(smoothed);
+                }
             }
         }
 
@@ -533,5 +541,21 @@ mod tests {
         // Header (36) + (256*3 + 512*2 + 64*4 + 12 + 4) * 4 floats
         let expected_len = 36 + (256 * 3 + 512 * 2 + VIS_WAVEFORM_HISTORY * 4 + 12 + 4) * 4;
         assert_eq!(bin.len(), expected_len);
+    }
+
+    #[test]
+    fn slim_binary_omits_rta_bins_when_inactive() {
+        let sr = 48_000.0;
+        let active = Arc::new(AtomicBool::new(true));
+        let mut an = RealtimeAnalyzer::new(sr, active);
+        let buf = make_stereo_sine(440.0, sr, 4800, 0.6);
+        an.push_stereo_block(&buf, &buf);
+
+        let full = an.snapshot().encode_binary(&[(42, 0.5, 0.5, 0.0)]);
+        let slim = an.snapshot().encode_binary_slim(&[(42, 0.5, 0.5, 0.0)], false);
+
+        assert_eq!(u16::from_le_bytes(slim[24..26].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(slim[32..36].try_into().unwrap()), 12);
+        assert_eq!(full.len() - slim.len(), VIS_FFT_BINS * 3 * 4);
     }
 }

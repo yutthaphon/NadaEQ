@@ -8,6 +8,20 @@ const RING_MASK = RING_CAP - 1;
 const FRAME_WF_COLS = 64;
 const COLS_PER_SEC = 120.0; // Matches 400 samples/col @ 48 kHz in Rust RealtimeAnalyzer
 
+// Precomputed 8x8x8 quantized RGBA color table — eliminates 360 template-string allocations per frame!
+const RGB_PALETTE: string[] = (() => {
+  const lut = new Array<string>(512);
+  for (let r = 0; r < 8; r++) {
+    for (let g = 0; g < 8; g++) {
+      for (let b = 0; b < 8; b++) {
+        lut[(r << 6) | (g << 3) | b] =
+          `rgba(${Math.round((r * 255) / 7)},${Math.round((g * 255) / 7)},${Math.round((b * 255) / 7)},0.88)`;
+      }
+    }
+  }
+  return lut;
+})();
+
 /**
  * Imperative high-FPS (60–240 Hz) hardware-accelerated Canvas renderer for:
  *  1. Sub-Pixel Sequence-Synced RGB Multiband Scrolling Waveform (Bass=Amber, Mid=Emerald, Treble=Cyan)
@@ -19,6 +33,9 @@ export class StudioVisualizerRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private mode: VisualizerMode = 'split';
+  private dpr = 1;
+  private logicalW = 0;
+  private logicalH = 0;
 
   // Power-of-two ring buffer of scrolling columns: [low, mid, high, peak]
   private history = new Float32Array(RING_CAP * 4);
@@ -69,7 +86,10 @@ export class StudioVisualizerRenderer {
   }
 
   public resize(width: number, height: number): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+    this.dpr = dpr;
+    this.logicalW = width;
+    this.logicalH = height;
     const pw = Math.max(1, Math.floor(width * dpr));
     const ph = Math.max(1, Math.floor(height * dpr));
     if (this.canvas.width !== pw || this.canvas.height !== ph) {
@@ -80,9 +100,8 @@ export class StudioVisualizerRenderer {
   }
 
   public render(frame: DecodedVisFrame | null): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = this.canvas.width / dpr;
-    const h = this.canvas.height / dpr;
+    const w = this.logicalW || this.canvas.width / this.dpr;
+    const h = this.logicalH || this.canvas.height / this.dpr;
     if (w < 8 || h < 8) return;
 
     const nowMs = performance.now();
@@ -162,11 +181,6 @@ export class StudioVisualizerRenderer {
     const midY = y + h * 0.5;
     const maxAmp = h * 0.44;
 
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(x, y, w, h);
-    ctx.clip();
-
     // Subtle horizontal dB guide lines
     ctx.strokeStyle = this.colors.grid;
     ctx.lineWidth = 1;
@@ -183,6 +197,7 @@ export class StudioVisualizerRenderer {
     const bw = Math.max(1.15, colW - 0.3);
     const headFloor = Math.floor(this.smoothHead);
     const frac = this.smoothHead - headFloor;
+    const maxX = x + w;
 
     for (let i = 0; i <= SCROLL_COLS; i++) {
       const colSeq = headFloor - SCROLL_COLS + i;
@@ -196,8 +211,9 @@ export class StudioVisualizerRenderer {
 
       if (peak < 0.002 && low + mid + high < 0.002) continue;
 
-      // Exact sub-pixel leftward scroll position
+      // Exact sub-pixel leftward scroll position (math bounds avoid expensive ctx.save/clip!)
       const cx = x + (i - frac) * colW;
+      if (cx < x || cx + bw > maxX) continue;
 
       // Compute dominant RGB color mix from multiband energies (Bass=Amber, Mid=Emerald, Treble=Cyan)
       const total = low + mid + high + 1e-5;
@@ -206,7 +222,11 @@ export class StudioVisualizerRenderer {
       const bMix = (low * 11 + mid * 129 + high * 248) / total;
 
       const peakH = Math.min(1, peak) * maxAmp;
-      ctx.fillStyle = `rgba(${rMix | 0},${gMix | 0},${bMix | 0},0.88)`;
+      const lutIdx =
+        (((rMix > 255 ? 255 : rMix | 0) >> 5) << 6) |
+        (((gMix > 255 ? 255 : gMix | 0) >> 5) << 3) |
+        ((bMix > 255 ? 255 : bMix | 0) >> 5);
+      ctx.fillStyle = RGB_PALETTE[lutIdx];
       ctx.fillRect(cx, midY - peakH, bw, Math.max(1.5, peakH * 2));
 
       // Bright inner core highlighting treble/mid transients
@@ -232,7 +252,6 @@ export class StudioVisualizerRenderer {
       ctx.fillStyle = this.colors.clip;
       ctx.fillText('CLIP', x + w - 34, y + 14);
     }
-    ctx.restore();
   }
 
   private drawOscilloscope(

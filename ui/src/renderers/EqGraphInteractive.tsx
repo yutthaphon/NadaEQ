@@ -122,204 +122,244 @@ export const EqGraphInteractive: React.FC<Props> = ({
   hoverRef.current = hoverBandId;
   const autoEqRef = useRef(autoEqEnabled);
   autoEqRef.current = autoEqEnabled;
+  const dirtyRef = useRef(true);
+
+  useEffect(() => {
+    dirtyRef.current = true;
+  }, [profile, selectedBandId, hoverBandId, autoEqEnabled]);
 
   useEffect(() => {
     const container = containerRef.current;
     const canvas = canvasRef.current;
     if (!container || !canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
+    // Cache CSS tokens ONCE on mount (eliminates 18 getComputedStyle calls per animation frame!)
     const cs = getComputedStyle(document.documentElement);
     const tok = (k: string, fb: string) => cs.getPropertyValue(k).trim() || fb;
+    const colors = {
+      bgInset: tok('--bg-inset', '#080a0d'),
+      bgElevated: tok('--bg-elevated', '#171c25'),
+      bgPanel: tok('--bg-panel', '#11151c'),
+      borderHairline: tok('--border-hairline', '#1f2632'),
+      borderActive: tok('--border-active', '#3c4d66'),
+      textMuted: tok('--text-muted', '#647285'),
+      textPrimary: tok('--text-primary', '#eef2f7'),
+      textInverse: tok('--text-inverse', '#090c10'),
+      sigAutoeq: tok('--sig-autoeq', '#22d3ee'),
+      sigAccent: tok('--sig-accent', '#38bdf8'),
+      sigWarn: tok('--sig-warn', '#f59e0b'),
+    };
 
+    let logicalW = 0;
+    let logicalH = 0;
     const syncSize = () => {
       const rect = container.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+      logicalW = rect.width;
+      logicalH = rect.height;
+      const pw = Math.max(1, Math.floor(rect.width * dpr));
+      const ph = Math.max(1, Math.floor(rect.height * dpr));
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      dirtyRef.current = true;
     };
     syncSize();
     const ro = new ResizeObserver(syncSize);
     ro.observe(container);
 
     let rafId = 0;
+    let lastDrawnSeq = -1;
+    let lastDrawMs = 0;
     const draw = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = canvas.width / dpr;
-      const h = canvas.height / dpr;
-      if (w > 10 && h > 10) {
-        const prof = profileRef.current;
-        const frame = frameRef.current;
+      const nowMs = performance.now();
+      const frame = frameRef.current;
+      const hasFreshSpectrum =
+        frame !== null && frame.wfSeq !== lastDrawnSeq && frame.spectrumPostDb.length > 0;
+      if (
+        document.visibilityState === 'visible' &&
+        (dirtyRef.current || (hasFreshSpectrum && nowMs - lastDrawMs >= 16))
+      ) {
+        const w = logicalW;
+        const h = logicalH;
+        if (w > 10 && h > 10) {
+          dirtyRef.current = false;
+          lastDrawMs = nowMs;
+          if (frame) lastDrawnSeq = frame.wfSeq;
+          const prof = profileRef.current;
 
-        ctx.fillStyle = tok('--bg-inset', '#080a0d');
-        ctx.fillRect(0, 0, w, h);
+          ctx.fillStyle = colors.bgInset;
+          ctx.fillRect(0, 0, w, h);
 
-        // 1. Log-Frequency & dB Reticle
-        ctx.strokeStyle = tok('--border-hairline', '#1f2632');
-        ctx.lineWidth = 1;
-        ctx.font = '10px "Cascadia Mono", Consolas, monospace';
-        ctx.fillStyle = tok('--text-muted', '#647285');
-
-        for (const f of GRID_FREQS) {
-          const x = freqToX(f, w);
-          ctx.beginPath();
-          ctx.moveTo(x, 0);
-          ctx.lineTo(x, h);
-          ctx.stroke();
-          const label = f >= 1000 ? `${f / 1000}k` : `${f}`;
-          ctx.fillText(label, Math.min(w - 26, x + 3), h - 6);
-        }
-
-        for (const db of GRID_DBS) {
-          const y = dbToY(db, h);
-          ctx.strokeStyle = db === 0 ? tok('--border-active', '#3c4d66') : tok('--border-hairline', '#1f2632');
-          ctx.beginPath();
-          ctx.moveTo(0, y);
-          ctx.lineTo(w, y);
-          ctx.stroke();
-          if (db !== 0) {
-            ctx.fillText(`${db > 0 ? '+' : ''}${db}`, 5, y - 3);
-          }
-        }
-
-        // 2. Real-Time 256-bin RTA Spectrum (Pre-EQ + Post-EQ Fill + Peak Hold)
-        if (frame && frame.spectrumPostDb.length > 0) {
-          const bins = frame.spectrumPostDb.length;
-          const mapSpecY = (db: number) => {
-            const norm = (Math.max(-90, Math.min(0, db)) + 90) / 90;
-            return h - norm * h * 0.92;
-          };
-
-          // Pre-EQ subtle outline
-          ctx.strokeStyle = 'rgba(154, 167, 184, 0.25)';
+          // 1. Log-Frequency & dB Reticle
+          ctx.strokeStyle = colors.borderHairline;
           ctx.lineWidth = 1;
-          ctx.beginPath();
-          for (let i = 0; i < bins; i++) {
-            const sx = (i / (bins - 1)) * w;
-            const sy = mapSpecY(frame.spectrumPreDb[i]);
-            if (i === 0) ctx.moveTo(sx, sy);
-            else ctx.lineTo(sx, sy);
-          }
-          ctx.stroke();
+          ctx.font = '10px "Cascadia Mono", Consolas, monospace';
+          ctx.fillStyle = colors.textMuted;
 
-          // Post-EQ spectrum fill
-          ctx.beginPath();
-          ctx.moveTo(0, h);
-          for (let i = 0; i < bins; i++) {
-            const sx = (i / (bins - 1)) * w;
-            const sy = mapSpecY(frame.spectrumPostDb[i]);
-            ctx.lineTo(sx, sy);
+          for (const f of GRID_FREQS) {
+            const x = freqToX(f, w);
+            ctx.beginPath();
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, h);
+            ctx.stroke();
+            const label = f >= 1000 ? `${f / 1000}k` : `${f}`;
+            ctx.fillText(label, Math.min(w - 26, x + 3), h - 6);
           }
-          ctx.lineTo(w, h);
+
+          for (const db of GRID_DBS) {
+            const y = dbToY(db, h);
+            ctx.strokeStyle = db === 0 ? colors.borderActive : colors.borderHairline;
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(w, y);
+            ctx.stroke();
+            if (db !== 0) {
+              ctx.fillText(`${db > 0 ? '+' : ''}${db}`, 5, y - 3);
+            }
+          }
+
+          // 2. Real-Time 256-bin RTA Spectrum (Pre-EQ + Post-EQ Fill + Peak Hold)
+          if (frame && frame.spectrumPostDb.length > 0) {
+            const bins = frame.spectrumPostDb.length;
+            const mapSpecY = (db: number) => {
+              const norm = (Math.max(-90, Math.min(0, db)) + 90) / 90;
+              return h - norm * h * 0.92;
+            };
+
+            // Pre-EQ subtle outline
+            ctx.strokeStyle = 'rgba(154, 167, 184, 0.25)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            for (let i = 0; i < bins; i++) {
+              const sx = (i / (bins - 1)) * w;
+              const sy = mapSpecY(frame.spectrumPreDb[i]);
+              if (i === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            }
+            ctx.stroke();
+
+            // Post-EQ spectrum fill
+            ctx.beginPath();
+            ctx.moveTo(0, h);
+            for (let i = 0; i < bins; i++) {
+              const sx = (i / (bins - 1)) * w;
+              const sy = mapSpecY(frame.spectrumPostDb[i]);
+              ctx.lineTo(sx, sy);
+            }
+            ctx.lineTo(w, h);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.13)';
+            ctx.fill();
+
+            // Peak Hold trace
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            for (let i = 0; i < bins; i++) {
+              const sx = (i / (bins - 1)) * w;
+              const sy = mapSpecY(frame.peakHoldDb[i]);
+              if (i === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            }
+            ctx.stroke();
+          }
+
+          // 3. Live Breathing Real-Time Adaptive AutoEQ Curve Overlay
+          if (frame && frame.autoeqLiveGainsDb.length > 0 && autoEqRef.current) {
+            ctx.strokeStyle = colors.sigAutoeq;
+            ctx.lineWidth = 1.8;
+            ctx.setLineDash([5, 3]);
+            ctx.beginPath();
+            for (let px = 0; px <= w; px += 3) {
+              const f = xToFreq(px, w);
+              const db = evalAutoEqCurveDb(frame.autoeqLiveGainsDb, f);
+              const py = dbToY(db, h);
+              if (px === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          // 4. Composite Parametric EQ Response Curve + Area Fill
+          const samples = Math.floor(w / 2);
+          const zeroY = dbToY(0, h);
+          ctx.beginPath();
+          ctx.moveTo(0, zeroY);
+          for (let i = 0; i <= samples; i++) {
+            const px = (i / samples) * w;
+            const f = xToFreq(px, w);
+            let totalDb = 0;
+            if (!prof.bypassed) {
+              for (const b of prof.bands) {
+                totalDb += bandMagnitudeDb(b, f);
+              }
+            }
+            ctx.lineTo(px, dbToY(totalDb, h));
+          }
+          ctx.lineTo(w, zeroY);
           ctx.closePath();
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.13)';
+          ctx.fillStyle = prof.bypassed ? 'rgba(100,114,133,0.08)' : 'rgba(56, 189, 248, 0.14)';
           ctx.fill();
 
-          // Peak Hold trace
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
-          ctx.lineWidth = 1;
+          ctx.strokeStyle = prof.bypassed ? colors.textMuted : colors.sigAccent;
+          ctx.lineWidth = 2.2;
           ctx.beginPath();
-          for (let i = 0; i < bins; i++) {
-            const sx = (i / (bins - 1)) * w;
-            const sy = mapSpecY(frame.peakHoldDb[i]);
-            if (i === 0) ctx.moveTo(sx, sy);
-            else ctx.lineTo(sx, sy);
-          }
-          ctx.stroke();
-        }
-
-        // 3. Live Breathing Real-Time Adaptive AutoEQ Curve Overlay
-        if (frame && frame.autoeqLiveGainsDb.length > 0 && autoEqRef.current) {
-          ctx.strokeStyle = tok('--sig-autoeq', '#22d3ee');
-          ctx.lineWidth = 1.8;
-          ctx.setLineDash([5, 3]);
-          ctx.beginPath();
-          for (let px = 0; px <= w; px += 3) {
+          for (let i = 0; i <= samples; i++) {
+            const px = (i / samples) * w;
             const f = xToFreq(px, w);
-            const db = evalAutoEqCurveDb(frame.autoeqLiveGainsDb, f);
-            const py = dbToY(db, h);
-            if (px === 0) ctx.moveTo(px, py);
+            let totalDb = 0;
+            if (!prof.bypassed) {
+              for (const b of prof.bands) {
+                totalDb += bandMagnitudeDb(b, f);
+              }
+            }
+            const py = dbToY(totalDb, h);
+            if (i === 0) ctx.moveTo(px, py);
             else ctx.lineTo(px, py);
           }
           ctx.stroke();
-          ctx.setLineDash([]);
-        }
 
-        // 4. Composite Parametric EQ Response Curve + Area Fill
-        const samples = Math.floor(w / 2);
-        const zeroY = dbToY(0, h);
-        ctx.beginPath();
-        ctx.moveTo(0, zeroY);
-        for (let i = 0; i <= samples; i++) {
-          const px = (i / samples) * w;
-          const f = xToFreq(px, w);
-          let totalDb = 0;
-          if (!prof.bypassed) {
-            for (const b of prof.bands) {
-              totalDb += bandMagnitudeDb(b, f);
-            }
+          // 5. Interactive Draggable Band Nodes
+          for (const band of prof.bands) {
+            const bx = freqToX(band.freq_hz, w);
+            const by = dbToY(band.gain_db, h);
+            const isSel = band.id === selectedRef.current;
+            const isHov = band.id === hoverRef.current;
+            const isSolo = prof.solo_band_id === band.id;
+
+            const r = isSel ? 9 : isHov ? 8 : 6.5;
+            ctx.beginPath();
+            ctx.arc(bx, by, r, 0, Math.PI * 2);
+            ctx.fillStyle = isSolo
+              ? colors.sigWarn
+              : !band.enabled
+                ? colors.bgElevated
+                : isSel
+                  ? colors.sigAccent
+                  : colors.bgPanel;
+            ctx.fill();
+            ctx.lineWidth = isSel ? 2.5 : 1.8;
+            ctx.strokeStyle = isSolo
+              ? colors.sigWarn
+              : band.enabled
+                ? colors.sigAccent
+                : colors.textMuted;
+            ctx.stroke();
+
+            ctx.fillStyle = isSel || isSolo ? colors.textInverse : colors.textPrimary;
+            ctx.font = 'bold 9px "Cascadia Mono", Consolas, monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(String(band.id), bx, by + 0.5);
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'alphabetic';
           }
-          ctx.lineTo(px, dbToY(totalDb, h));
-        }
-        ctx.lineTo(w, zeroY);
-        ctx.closePath();
-        ctx.fillStyle = prof.bypassed ? 'rgba(100,114,133,0.08)' : 'rgba(56, 189, 248, 0.14)';
-        ctx.fill();
-
-        ctx.strokeStyle = prof.bypassed ? tok('--text-muted', '#647285') : tok('--sig-accent', '#38bdf8');
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        for (let i = 0; i <= samples; i++) {
-          const px = (i / samples) * w;
-          const f = xToFreq(px, w);
-          let totalDb = 0;
-          if (!prof.bypassed) {
-            for (const b of prof.bands) {
-              totalDb += bandMagnitudeDb(b, f);
-            }
-          }
-          const py = dbToY(totalDb, h);
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.stroke();
-
-        // 5. Interactive Draggable Band Nodes
-        for (const band of prof.bands) {
-          const bx = freqToX(band.freq_hz, w);
-          const by = dbToY(band.gain_db, h);
-          const isSel = band.id === selectedRef.current;
-          const isHov = band.id === hoverRef.current;
-          const isSolo = prof.solo_band_id === band.id;
-
-          const r = isSel ? 9 : isHov ? 8 : 6.5;
-          ctx.beginPath();
-          ctx.arc(bx, by, r, 0, Math.PI * 2);
-          ctx.fillStyle = isSolo
-            ? tok('--sig-warn', '#f59e0b')
-            : !band.enabled
-              ? tok('--bg-elevated', '#171c25')
-              : isSel
-                ? tok('--sig-accent', '#38bdf8')
-                : tok('--bg-panel', '#11151c');
-          ctx.fill();
-          ctx.lineWidth = isSel ? 2.5 : 1.8;
-          ctx.strokeStyle = isSolo
-            ? tok('--sig-warn', '#f59e0b')
-            : band.enabled
-              ? tok('--sig-accent', '#38bdf8')
-              : tok('--text-muted', '#647285');
-          ctx.stroke();
-
-          ctx.fillStyle = isSel || isSolo ? tok('--text-inverse', '#090c10') : tok('--text-primary', '#eef2f7');
-          ctx.font = 'bold 9px "Cascadia Mono", Consolas, monospace';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(String(band.id), bx, by + 0.5);
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'alphabetic';
         }
       }
       rafId = requestAnimationFrame(draw);

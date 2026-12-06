@@ -21,16 +21,19 @@ import { extractHudMetrics, TopTransportBar } from './components/TopTransportBar
 import {
   commitLearnedReference,
   getEngineSnapshot,
+  getEngineSnapshotDelta,
   getFactoryPresets,
   getGlobalConfig,
   getInitialTab,
   installVirtualDriver,
   isTauriRuntime,
+  minimizeToTray,
   pollVisualizerBinary,
   resetHearingDose,
   setDevicePriority,
   setEngineMode,
   setGlobalBypass,
+  setRtaActive,
   setTestSignal,
   setVisualizerActive,
   updateAppRule,
@@ -80,21 +83,27 @@ export const App: React.FC = () => {
   const visCanvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<StudioVisualizerRenderer | null>(null);
   const latestFrameRef = useRef<DecodedVisFrame | null>(null);
+  const snapshotSeqRef = useRef<number>(0);
+  const tabRef = useRef<NavTab>(tab);
+  tabRef.current = tab;
 
-  // Initial state hydration + 750ms EngineSnapshot sync
+  // Initial state hydration + Zero-Churn Delta EngineSnapshot sync (only serializes when state changes!)
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let alive = true;
 
     const loadAll = async () => {
       try {
-        const [cfg, snap, fac, initTab] = await Promise.all([
+        const [cfg, delta, fac, initTab] = await Promise.all([
           getGlobalConfig(),
-          getEngineSnapshot(),
+          getEngineSnapshotDelta(0),
           getFactoryPresets(),
           getInitialTab().catch(() => 'studio'),
         ]);
         if (!alive) return;
+        const snap = delta ? delta.snapshot : await getEngineSnapshot();
+        if (!alive) return;
+        snapshotSeqRef.current = delta?.seq ?? 0;
         setConfig(cfg);
         setSnapshot(snap);
         setPresets(fac);
@@ -125,10 +134,13 @@ export const App: React.FC = () => {
     const timer = window.setInterval(async () => {
       if (document.visibilityState === 'hidden') return;
       try {
-        const snap = await getEngineSnapshot();
-        if (alive) setSnapshot(snap);
+        const delta = await getEngineSnapshotDelta(snapshotSeqRef.current);
+        if (alive && delta) {
+          snapshotSeqRef.current = delta.seq;
+          setSnapshot(delta.snapshot);
+        }
       } catch {}
-    }, 750);
+    }, 1000);
 
     return () => {
       alive = false;
@@ -138,7 +150,13 @@ export const App: React.FC = () => {
 
   const isReady = Boolean(config && snapshot);
 
-  // Smart Visualizer Sleep on visibilitychange + Imperative 60-120fps Binary IPC Loop
+  // Enable 256-bin FFT RTA payload ONLY on the EQ Studio tab (-72% binary IPC bytes on all other tabs!)
+  useEffect(() => {
+    if (!isReady || !isTauriRuntime()) return;
+    setRtaActive(document.visibilityState === 'visible' && tab === 'studio').catch(() => {});
+  }, [tab, isReady]);
+
+  // Smart Visualizer Sleep + Adaptive 50/10 Hz Binary IPC + 60/10 FPS Canvas Loop
   useEffect(() => {
     if (!isReady) return;
     const canvas = visCanvasRef.current;
@@ -159,32 +177,57 @@ export const App: React.FC = () => {
 
     const onVisibility = () => {
       if (isTauriRuntime()) {
-        setVisualizerActive(document.visibilityState === 'visible').catch(() => {});
+        const visible = document.visibilityState === 'visible';
+        setVisualizerActive(visible).catch(() => {});
+        setRtaActive(visible && tabRef.current === 'studio').catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     if (isTauriRuntime()) {
       setVisualizerActive(true).catch(() => {});
+      setRtaActive(tabRef.current === 'studio').catch(() => {});
     }
 
     let alive = true;
     let rafId = 0;
     let inFlight = false;
-    let hudTick = 0;
+    let lastPollMs = 0;
+    let lastDrawMs = 0;
+    let lastHudMs = 0;
+    let lastSignalMs = performance.now();
 
     const tick = () => {
       if (!alive) return;
       if (document.visibilityState === 'visible') {
-        if (isTauriRuntime() && !inFlight) {
+        const nowMs = performance.now();
+        const isSilentIdle = nowMs - lastSignalMs > 1500;
+        const pollInterval = isSilentIdle ? 100 : 20; // 50 Hz active, 10 Hz silent
+        const drawInterval = isSilentIdle ? 100 : 16; // 60 FPS active, 10 FPS silent
+
+        if (isTauriRuntime() && !inFlight && nowMs - lastPollMs >= pollInterval) {
           inFlight = true;
+          lastPollMs = nowMs;
           pollVisualizerBinary()
             .then((frame) => {
               if (frame) {
                 latestFrameRef.current = frame;
-                hudTick++;
-                // Throttle React HUD numeric readout to ~10 Hz (zero unnecessary React re-renders!)
-                if (hudTick % 6 === 0) {
-                  setVisHud(extractHudMetrics(frame));
+                const tNow = performance.now();
+                if (frame.peakL > 0.0004 || frame.peakR > 0.0004) {
+                  lastSignalMs = tNow;
+                }
+                if (tNow - lastHudMs >= 120) {
+                  lastHudMs = tNow;
+                  const nextHud = extractHudMetrics(frame);
+                  setVisHud((prev) =>
+                    Math.abs(nextHud.lufs - prev.lufs) < 0.1 &&
+                    Math.abs(nextHud.peakDb - prev.peakDb) < 0.2 &&
+                    Math.abs(nextHud.dosePct - prev.dosePct) < 0.1 &&
+                    nextHud.clipping === prev.clipping &&
+                    nextHud.hearingWarning === prev.hearingWarning &&
+                    nextHud.silenceFreeze === prev.silenceFreeze
+                      ? prev
+                      : nextHud,
+                  );
                 }
               }
             })
@@ -193,7 +236,10 @@ export const App: React.FC = () => {
               inFlight = false;
             });
         }
-        renderer.render(latestFrameRef.current);
+        if (nowMs - lastDrawMs >= drawInterval) {
+          lastDrawMs = nowMs;
+          renderer.render(latestFrameRef.current);
+        }
       }
       rafId = requestAnimationFrame(tick);
     };
@@ -383,6 +429,9 @@ export const App: React.FC = () => {
         onChangeMode={handleChangeMode}
         onInstallDriver={handleInstallDriver}
         onResetDose={handleResetDose}
+        onMinimizeToTray={() => {
+          minimizeToTray().catch(showError);
+        }}
       />
 
       <div className="workspace-body">

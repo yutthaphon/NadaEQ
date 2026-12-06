@@ -1,0 +1,228 @@
+<p align="center">
+  <a href="https://yutthaphon.github.io/NadaEQ/?lang=th">
+    <img src="docs/images/hero-banner.svg" alt="NadaEQ — สตูดิโอปรับแต่งเสียง EQ, ViPER FX, Spatial 7.1 และแยกเสียงรายแอปสำหรับ Windows" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="README.md">🇬🇧 English (README)</a> &nbsp;·&nbsp;
+  <strong>🇹🇭 ภาษาไทย</strong> &nbsp;·&nbsp;
+  <a href="https://yutthaphon.github.io/NadaEQ/?lang=th">🌐 เว็บไซต์โครงการ (GitHub Pages)</a> &nbsp;·&nbsp;
+  <a href="https://github.com/yutthaphon/NadaEQ/releases/latest">⬇ ดาวน์โหลด v1.2.1</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/yutthaphon/NadaEQ/releases/latest"><img src="https://img.shields.io/badge/release-v1.2.1-f59e0b?style=flat-square" alt="Release v1.2.1" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-38bdf8?style=flat-square" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/stack-Rust%20%2B%20Tauri%20v2%20%2B%20React%2019-6366f1?style=flat-square" alt="Rust + Tauri v2 + React 19" />
+  <a href="https://yutthaphon.github.io/NadaEQ/?lang=th"><img src="https://img.shields.io/badge/website-GitHub%20Pages-0ea5e9?style=flat-square" alt="GitHub Pages" /></a>
+</p>
+
+---
+
+**NadaEQ** คือชุดสตูดิโอปรับแต่งเสียงระดับระบบและแยกเสียงรายโปรแกรมแบบเรียลไทม์บน Windows โอเพนซอร์ส 100% (`MIT`) ที่รวม **อีควอไลเซอร์ 24-Band Parametric / 1025-Tap Linear-Phase FIR**, **ระบบ AutoEQ ปรับสมดุลเสียงอัตโนมัติ**, **แผงเอฟเฟกต์สไตล์ ViPER4Android / FxSound / Wavelet 5 โมดูล**, **ระบบเสียงรอบทิศทาง Virtual 7.1 & Custom `.sofa` HRTF**, **มิกเซอร์แยกเสียงและแยกช่องขาออกรายแอป (Per-App WASAPI Router)** และ **AI ตัดเสียงรบกวนไมโครโฟน (`nnnoiseless`)** พัฒนาด้วย **Rust แท้ 100%** คู่กับหน้าจอสไตล์เครื่องเสียงสตูดิโอ **Tauri v2 + React 19 + Canvas 2D**
+
+รวมจุดเด่นของ **Equalizer APO + Peace**, **FxSound**, **ViPER4Android**, **Wavelet**, **SteelSeries Sonar**, **EarTrumpet** และ **Voicemeeter** ไว้ในตัวติดตั้งเดียวขนาดเพียง `3.04 MB` ขับเคลื่อนด้วย **เอนจินเสียงแยก 3 เธรดอิสระ (`3.0 ms` High-Resolution Timer)**, **โหมด Zero-WebView Tray** (ปิดหน้าต่างคืน RAM หน้าจอเหลือ `0 MB`) และ **Crash-Safe Watchdog** ที่รับประกันคืนค่าหูฟัง/ลำโพงหลักอัตโนมัติเสมอ
+
+---
+
+## ภาพตัวอย่างหน้าจอจริง (v1.2.1)
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/eq-studio.png" alt="หน้า EQ & AutoEQ Studio ของ NadaEQ" /><br/>
+      <sub><strong>EQ &amp; Real-Time AutoEQ Studio</strong> — 24-Band Cytomic SVF, 10/31-Band Graphic, 1025-Tap Linear-Phase FIR EQ, สเปกตรัม Pre/Post RTA 256-bin, คลื่นเสียง RGB 3 ย่านความถี่, เทียบกราฟ Harman CSV และนำเข้า/ส่งออก Equalizer APO <code>.txt</code></sub>
+    </td>
+    <td width="50%">
+      <img src="docs/images/viper-fx.png" alt="แผงเอฟเฟกต์ ViPER / FxSound / Wavelet FX Rack" /><br/>
+      <sub><strong>ViPER / FxSound / Wavelet FX Rack</strong> — ปุ่มหมุนสไตล์ฮาร์ดแวร์อนาล็อกครบ 5 โมดูล: <code>ViPER Bass</code> (Sub-Harmonic + LowShelf), <code>Clarity &amp; Ambience</code> (+6.5 dB HighShelf + Exciter), <code>3D Haas Surround</code>, <code>6N1J Warm Tube</code>, Dynamic Punch และ Concert Reverb</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/spatial-hrtf.png" alt="หน้า Spatial 7.1 & Custom .sofa HRTF Studio" /><br/>
+      <sub><strong>Spatial 7.1 &amp; Custom <code>.sofa</code> HRTF Studio</strong> — จำลองลำโพงรอบทิศทาง 7.1 ด้วยค่าหน่วงเวลา ITD/ILD และใบหู (Pinna Cues), เลือกโปรไฟล์ KEMAR / Wide / Nearfield พร้อมโหลดไฟล์ <code>.sofa</code> หรือ <code>.wav</code> HRIR ของคุณเองได้</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/images/per-app-mixer.png" alt="หน้า Per-App Mixer & Smart Output Router" /><br/>
+      <sub><strong>Per-App Mixer &amp; Smart Output Router</strong> — จับเสียงแยกโปรเซสรายแอปก่อนออก Master ปรับความดัง 0–150%, Pan ซ้าย/ขวา, Solo/Mute, EQ &amp; FX แยกแอป, Cross-App Voice Unmasking, แถบวัดเสียง GPU 66 Hz และเลือกช่องลำโพงขาออกแยกแต่ละแอป</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/device-priority.png" alt="หน้าจัดลำดับอุปกรณ์และ Mirroring ของ NadaEQ" /><br/>
+      <sub><strong>Device Priority, Mirroring &amp; Audiophile Engine</strong> — จัดลำดับสลับหูฟัง/DAC อัตโนมัติเมื่อเสียบหรือถอด, ออกเสียงพร้อมกัน 2 อุปกรณ์พร้อมหน่วงเวลา 0–500 ms แก้เสียง Bluetooth ดีเลย์, WASAPI Exclusive Mode และ Bit-Perfect Bypass</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/images/mic-studio.png" alt="หน้า AI Microphone Studio ของ NadaEQ" /><br/>
+      <sub><strong>AI Microphone Studio (<code>nnnoiseless</code> RNNoise)</strong> — ตัดเสียงพัดลมและเสียงรบกวนด้วย AI แบบเรียลไทม์ พร้อมมาตรวัด Speech VAD, Noise Gate, Vocal Compressor, De-Esser และ EQ เสียงพูด 5 ย่านความถี่</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## ความสามารถหลักทั้ง 7 ด้าน
+
+### 1. อีควอไลเซอร์ 24-Band Parametric, 10/31-Band Graphic และ 1025-Tap Linear-Phase FIR
+- **เอนจิน Zero-Latency Cytomic SVF (Minimum-Phase)**: รองรับฟิลเตอร์ `Peaking`, `LowShelf`, `HighShelf`, `LowPass`, `HighPass`, `BandPass`, `Notch`, `Tilt` และ **All-Pass Phase Alignment** (`12 / 24 / 48 dB/oct`) ปรับพารามิเตอร์นุ่มนวลระดับแซมเปิลไร้เสียงแคร็ก
+- **โหมด Mastering 1025-Tap Symmetric Linear-Phase FIR**: ประมวลผลเฟสเป็นเส้นตรง `0°` ไม่บิดเบือนเฟสเสียงสำหรับการฟังเพลงระดับออดิโอไฟล์ด้วย Partitioned FFT Overlap-Add (`realfft`)
+- **Auto-Gain, สลับเทียบ A/B ทันที และ Brickwall Limiter**: ป้องกันเสียงแตก (Clipping) อัตโนมัติ รองรับการนำเข้า/ส่งออกไฟล์ **Equalizer APO `.txt`** และคำนวณเทียบกราฟหูฟัง **Squig.link / AutoEQ CSV** เข้าหาเป้า Harman
+
+### 2. Real-Time Adaptive AutoEQ และระบบเปิดทางเสียงพูดข้ามแอป (Voice Unmasking)
+- **Adaptive Tonal Rider 12 ย่านความถี่**: ปรับสมดุลเสียงที่บวมหรือแหลมบาดหูแบบเรียลไทม์ตามโทนเป้าหมาย (`Balanced`, `Harman`, `Warm`, `Bright`) หรือกด **Learn Reference** ให้เรียนรู้โทนจากเพลงมาสเตอร์ต้นแบบที่คุณชอบ
+- **Silence Freeze Gate**: ล็อกค่าเกนอัตโนมัติเมื่อความดังต่ำกว่า `-52 dBFS` ป้องกันการดันเสียงซ่าในห้องขึ้นมาช่วงเงียบ
+- **Cross-App Vocal Unmasking**: กำหนดแอปสนทนา (Discord, LINE, Zoom, Teams) เป็น *Voice Priority* เพื่อหลบย่านเสียงพูด (`300 Hz – 3.5 kHz`) ในเพลงจาก Chrome หรือ Spotify อัตโนมัติโดยยังคงแรงเบสครบถ้วน
+
+### 3. แผงเอฟเฟกต์จิตสวนศาสตร์ ViPER / FxSound / Wavelet 5 โมดูล
+- **ViPER Bass**: ผสาน `LowShelf` รองพื้น + Peaking Punch + ตัวสังเคราะห์ฮาร์มอนิกซับเบส (`Natural`, `Pure Punch+`, `Subwoofer`) ให้เบสลึกแน่นมีน้ำหนักแม้บนหูฟัง Bluetooth ขนาดเล็ก
+- **FxSound Clarity & Ambience**: ยกความใสปลายแหลม `HighShelf` ที่ `3.8 kHz` (`+0..+6.5 dB`) คู่กับ Harmonic Exciter แบบกรอง DC และขยายมิติความโปร่งย่านสูง
+- **3D Haas Surround**: ขยายเวทีเสียงแบบ Mid/Side + หน่วงเวลา Haas Micro-Delay พร้อม **ระบบล็อกซับเบส `<140 Hz` ให้อยู่กึ่งกลาง (Mono-Bass Protection)** ไม่ให้เบสฟุ้ง
+- **6N1J Warm Tube & Analog Warmth**: จำลองความอุ่นของหลอดสุญญากาศด้วยฮาร์มอนิกคู่/คี่และโค้งเสียงแหลมแบบอนาล็อก
+- **Dynamic Punch & Schroeder Concert Reverb**: ตัวขยายไดนามิกหัวเสียง (Transient Expander) คู่กับเสียงก้องห้องคอนเสิร์ตแบบ Zero-Allocation
+
+### 4. ระบบเสียงรอบทิศทาง Virtual 7.1 และโหลด `.sofa` / HRIR Spatial Studio
+- **Binaural Virtual 7.1**: จำลองตำแหน่งลำโพง 7.1 รอบศีรษะด้วยค่าหน่วงเวลาต่างหู (ITD), เงาศีรษะ (ILD) และรอยหยักใบหู (Pinna Cues) เลือกโปรไฟล์ได้ทั้ง `KEMAR Standard`, `Wide Cinema` และ `Nearfield Studio`
+- **รองรับไฟล์ `.sofa` (AES69) และ `.wav` HRIR**: โหลดโปรไฟล์ HRTF เฉพาะตัวเข้ามาประมวลผลผ่าน Partitioned Convolver ได้โดยตรง
+
+### 5. มิกเซอร์แยกเสียงรายแอป (Per-App Mixer) และตัวจัดเส้นทางอุปกรณ์อัจฉริยะ
+- **จับเสียงแยกโปรเซสรายโปรแกรมแท้**: ใช้ Windows 10/11 `AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS` (`INCLUDE_TARGET_PROCESS_TREE`) แยกเสียงทั้งตระกูลโปรเซสของแต่ละแอป (Chrome, Edge, Discord, Spotify, เกม) ปรับ **ความดัง 0–150%, Pan ซ้าย/ขวา, Solo/Mute, EQ รายแอป และ FX Rack รายแอป** ก่อนรวมออก Master
+- **จัดลำดับอุปกรณ์พร้อม Auto-Fallback & Auto-Reconnect**: เรียงลำดับ USB DAC, หูฟัง Bluetooth และลำโพงไว้ครั้งเดียว เมื่อถอด DAC ระบบจะครอสเฟด (`40 ms`) สลับไปอุปกรณ์รองแบบไร้เสียงป๊อป และสลับคืนอัตโนมัติเมื่อเสียบกลับ
+- **ออกเสียงพร้อมกันหลายอุปกรณ์ (Multi-Output Mirroring) + Lip-Sync Delay**: ส่งเสียงออก 2 อุปกรณ์พร้อมกันและตั้งดีเลย์แยกแต่ละตัวได้ `0–500 ms` เพื่อซิงค์หูฟัง Bluetooth ให้ตรงกับลำโพงสาย
+- **ติดตั้งไดรเวอร์ WHQL Virtual Audio ในตัว**: มาพร้อม VB-Audio Virtual Cable ที่ผ่านการรับรอง Microsoft WHQL ติดตั้งอัตโนมัติผ่าน SetupAPI และคงค่าเส้นทางเสียงอัตโนมัติแม้เชื่อมต่อหูฟัง Bluetooth ใหม่
+
+### 6. เอนจินระดับออดิโอไฟล์, สลับโปรไฟล์ตามเกมอัตโนมัติ และ AI ไมโครโฟน
+- **WASAPI Exclusive Mode & Bit-Perfect Bypass**: ล็อกสั่งงาน DAC ตรงแบบ Exclusive (`Float32 / 24-in-32 PCM / 16-bit TPDF Dither`) ข้ามมิกเซอร์ Windows พร้อมโหมด Pure Direct Bit-Perfect Bypass
+- **Adaptive Clock-Drift Resampler (`rubato 5.1`)**: เลือกได้ทั้ง `Fast Cubic`, `128-Tap Sinc` และ **`256-Tap BlackmanHarris2 Audiophile Sinc`** พร้อม Pre-roll 20 ms กันเสียงสะดุดบนหูฟัง Bluetooth A2DP
+- **Foreground Game / App Auto-Profile Switcher**: ตรวจจับหน้าต่างเกมหรือโปรแกรมที่เปิดอยู่เบื้องหน้าแล้วสลับโปรไฟล์ EQ / AutoEQ / Spatial ให้อัตโนมัติแบบไม่ทับค่าเดิม
+- **AI Microphone Studio (`nnnoiseless`)**: ตัดเสียงรบกวนไมโครโฟนด้วยโครงข่ายประสาทเทียม RNNoise พร้อมมาตรวัด Speech VAD, Noise Gate, Compressor, De-Esser และ EQ เสียงพูด
+
+### 7. กราฟ 120–165 Hz ลื่นเนียน, ระบบถนอมหู NIOSH และ Zero-WebView Tray
+- **เอนจิน 3 เธรดอิสระ + `3.0 ms` High-Resolution Timer**: แยกเธรดเสียง (`nada-rt-pump`), เธรดสแกนระบบ (`nada-discovery`) และเธรดมิเตอร์ (`nada-meter-60hz`) ออกจากกันเด็ดขาด ส่งข้อมูลภาพแบบ Binary (`NadaVisFrame`) พร้อมลำดับ `wf_seq` ให้คลื่น RGB เลื่อนเนียนแบบ sub-pixel บนจอ 60–240 Hz
+- **แถบวัดเสียงรายแอป 66 Hz ขับด้วย GPU (`scaleX`)**: ตอบสนองทันทีโดยไม่ทำให้ React รีเรนเดอร์ พร้อมกรอง `audiodg.exe` และแอประบบที่ไม่มีเสียงออก
+- **NIOSH 85 dB Hearing Dose Guard & Zero-WebView Tray**: คำนวณปริมาณเสียงสะสมถนอมหู และปิดโปรเซส WebView2 คืน RAM หน้าจอเหลือ `0 MB` ทันทีเมื่อพับลง System Tray
+
+---
+
+## ตารางเปรียบเทียบความสามารถกับโปรแกรมอื่น
+
+| ความสามารถ / ฟีเจอร์ | **NadaEQ** | Equalizer APO + Peace | FxSound | SteelSeries Sonar | Voicemeeter Banana | EarTrumpet | Boom 3D |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **ลิขสิทธิ์และราคา** | **ฟรี 100% (`MIT`)** | ฟรี (`GPL`) | ฟรี (`GPL-3.0`) | ฟรี (บังคับบัญชี/GG) | บริจาค | ฟรี (`MIT`) | เสียเงิน |
+| **24-Band Parametric + 10/31-Band Graphic EQ** | ✅ Cytomic SVF | ✅ | ⚠️ 9 ย่าน | ✅ | ⚠️ 6 ย่าน | ❌ | ⚠️ 31 ย่าน |
+| **1025-Tap Linear-Phase FIR & All-Pass Phase** | ✅ ในตัว | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| **Real-Time Adaptive AutoEQ + เรียนรู้โทนอ้างอิง** | ✅ + Silence Freeze | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| **แผง ViPER Bass / Clarity / 6N1J Tube / Reverb** | ✅ ครบ 5 โมดูล | ❌ | ✅ พื้นฐาน | ⚠️ พื้นฐาน | ❌ | ❌ | ✅ |
+| **Virtual 7.1 + โหลด `.sofa` / `.wav` HRIR** | ✅ ในตัว | ⚠️ ต้องลง HeSuVi | ❌ | ✅ ปิดโค้ด | ❌ | ❌ | ✅ ปิดโค้ด |
+| **แยก EQ, FX และ Pan รายโปรแกรมก่อนออก Master** | ✅ Process Loopback | ❌ ทั้งระบบเท่านั้น | ❌ | ⚠️ 5 ช่องจำลอง | ⚠️ ตั้งค่าเอง | ❌ คุมแค่ความดัง | ❌ |
+| **แยกช่องขาออกรายแอป + สลับอุปกรณ์อัตโนมัติ** | ✅ + Auto-Reconnect | ❌ | ❌ | ⚠️ สลับเอง | ⚠️ ตั้งค่าเอง | ✅ ย้ายเอง | ❌ |
+| **ออกเสียงพร้อมกัน 2 อุปกรณ์ + แก้ดีเลย์ Bluetooth** | ✅ 0–500 ms Sync | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| **Cross-App Voice Unmasking (หลบย่านเสียงพูด)** | ✅ กดเฉพาะย่านเสียงร้อง | ❌ | ❌ | ⚠️ Sidechain | ❌ | ❌ | ❌ |
+| **WASAPI Exclusive + 256-Tap Sinc Resampler** | ✅ + Bit-Perfect Bypass | ❌ Shared เท่านั้น | ❌ | ❌ | ⚠️ ASIO/WDM | ❌ | ❌ |
+| **AI ตัดเสียงรบกวนไมค์ (`nnnoiseless` RNNoise)** | ✅ + Gate/Comp/EQ | ⚠️ ต้องลง VST | ❌ | ✅ ClearCast AI | ⚠️ Gate/Comp | ❌ | ❌ |
+| **สลับโปรไฟล์ตามเกม/แอปเบื้องหน้าอัตโนมัติ** | ✅ Non-Destructive | ⚠️ กฎแบบแมนนวล | ❌ | ✅ | ❌ | ❌ | ❌ |
+| **ระบบคำนวณเสียงสะสมถนอมหู (NIOSH 85 dB)** | ✅ LUFS เรียลไทม์ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| **Zero-WebView Tray (ปิดหน้าต่างเหลือ GUI 0 MB)** | ✅ ทำลาย WebView2 | ✅ APO Service | ⚠️ UI ค้าง RAM | ❌ Suite กิน RAM | ⚠️ UI ค้าง RAM | ✅ Native | ⚠️ UI ค้าง RAM |
+
+> คำอธิบาย: ✅ รองรับเต็มรูปแบบในตัว · ⚠️ รองรับบางส่วนหรือต้องติดตั้งเสริม/ตั้งค่าเอง · ❌ ไม่มีฟีเจอร์นี้
+
+---
+
+## สถาปัตยกรรม 3 เธรดและระบบป้องกันเสียงค้าง (Crash-Safe)
+
+```mermaid
+flowchart TD
+    UI["NadaEQ Studio UI (Tauri v2 + React 19 + Canvas 2D)<br/>~102 kB gzipped · กราฟคลื่น RGB ลื่นระดับ Sub-Pixel · Zero-WebView Tray (GUI 0 MB)"]
+    IPC["Zero-JSON Binary IPC (NadaVisFrame 36B Header + Monotonic wf_seq) & Commands"]
+    Disc["เธรด nada-discovery (พื้นหลัง)<br/>ตรวจจับอุปกรณ์ Hot-Plug · SessionScanner · Foreground Watcher · จัดการ Worker"]
+    RT["เธรด nada-rt-pump (3.0ms High-Res Waitable Timer)<br/>ดึงบัฟเฟอร์เต็ม 4096 เฟรม · มิกซ์รายแอป · Zero-Alloc Analyzer · 83Hz Telemetry"]
+    Meter["เธรด nada-meter-60hz (15ms High-Res Timer)<br/>อ่านค่า IAudioMeterInformation แคชไว้ (<20 us)"]
+    Cap["Per-App CaptureStreamWorkers<br/>WASAPI Process Loopback (INCLUDE_TARGET_PROCESS_TREE) + ChannelStripPipeline"]
+    Out["Physical OutputRenderWorkers (128-Frame + 20ms Pre-Roll)<br/>AutoEQ -> ViPER FX -> Spatial 7.1 -> Convolver -> Comfort -> SVF/FIR EQ -> Limiter -> rubato 5.1"]
+    WD["SafeExitWatchdog & Anti-Feedback Guard<br/>บันทึกหูฟังหลักใน watchdog_state.json · คืนค่าอัตโนมัติเมื่อปิดหรือแครช"]
+
+    UI <--> IPC
+    IPC <--> Disc
+    IPC <--> RT
+    IPC <--> Meter
+    Disc -. ควบคุม .-> Cap
+    Disc -. ควบคุม .-> Out
+    Disc --> WD
+    Cap -- "rtrb lock-free ring" --> RT
+    RT -- "rtrb lock-free ring" --> Out
+```
+
+NadaEQ ออกแบบให้ปลอดภัยต่อระบบเสียง Windows เสมอ:
+1. **`SafeExitWatchdog` คืนค่าอัตโนมัติ**: ก่อนเปลี่ยนลำโพงเริ่มต้นของ Windows ไปยัง Virtual Sink ระบบจะบันทึกอุปกรณ์หลักเดิมลง `%APPDATA%\NadaEQ\watchdog_state.json` เมื่อปิดโปรแกรม หรือเมื่อเปิดเครื่องใหม่หลังไฟดับ/แครช ระบบจะคืนค่าหูฟัง/ลำโพงจริงให้ทันที
+2. **Anti-Feedback Loop Guard**: ป้องกันไม่ให้ Virtual Sink หรือ Virtual Mic ถูกเลือกเป็นอุปกรณ์ขาออกหรือ Mirror โดยเด็ดขาด จึงไม่มีวันเกิดเสียงหอนวนลูป
+3. **คุ้มครองการเชื่อมต่อหูฟัง Bluetooth ใหม่**: เมื่อเปิดหูฟัง Bluetooth แล้ว Windows พยายามแย่ง Default Playback เอนจินจะยกหูฟัง Bluetooth ขึ้นเป็นปลายทางหลักโดยอัตโนมัติพร้อมรักษาเส้นทางผ่าน Virtual Sink ไว้ต่อเนื่อง
+4. **แจ้งสถานะโหมดชัดเจน**: หากยังอยู่ในโหมดดูกราฟอย่างเดียว ปุ่มมุมขวาบนจะขึ้นสีเหลือง **`⚡ MONITOR ONLY • เปิด DSP`** พร้อมแบนเนอร์กดเปิดใช้งานจริงได้ในคลิกเดียว
+
+---
+
+## ดาวน์โหลดและติดตั้ง
+
+### แนะนำ: ตัวติดตั้งไฟล์เดียวสำหรับ Windows (`v1.2.1`)
+ดาวน์โหลดได้จาก [**GitHub Releases (v1.2.1)**](https://github.com/yutthaphon/NadaEQ/releases/latest):
+
+| ไฟล์ดาวน์โหลด | ขนาด | รายละเอียด |
+|---|---:|---|
+| [**`NadaEQ_1.2.1_x64-setup.exe`**](https://github.com/yutthaphon/NadaEQ/releases/download/v1.2.1/NadaEQ_1.2.1_x64-setup.exe) | `3.04 MB` | ตัวติดตั้ง NSIS พร้อมตัวถอนการติดตั้ง รวมไดรเวอร์ WHQL VB-Audio Virtual Cable ติดตั้งอัตโนมัติ รองรับการอัปเกรดทับโดยเก็บค่าเดิมครบถ้วน |
+| [`NadaEQ_1.2.1_x64-setup.exe.sha256`](https://github.com/yutthaphon/NadaEQ/releases/download/v1.2.1/NadaEQ_1.2.1_x64-setup.exe.sha256) | — | ค่าตรวจสอบความถูกต้อง SHA-256 (`1cd746c1ef03d9cd144dfdb632f9356936f0484540daee58d4673266c50d4363`) |
+
+#### คำสั่งติดตั้งแบบเงียบ (Silent CLI) และพารามิเตอร์เปิดโปรแกรม
+```powershell
+# ติดตั้งหรืออัปเกรดทับแบบเงียบ (Administrator)
+.\NadaEQ_1.2.1_x64-setup.exe /S
+
+# เปิดตรงเข้าสู่โหมด Zero-WebView Tray (ใช้ RAM ฝั่ง UI = 0 MB)
+"C:\Program Files\NadaEQ\nada-eq.exe" --minimized
+
+# เปิดตรงเข้าหน้า ViPER / FX Rack หรือเปิดสัญญาณทดสอบเสียงในตัว
+"C:\Program Files\NadaEQ\nada-eq.exe" --open-fx
+"C:\Program Files\NadaEQ\nada-eq.exe" --tab studio --test-signal
+```
+
+---
+
+## คอมไพล์เองจากซอร์สโค้ด (Build from Source)
+
+### สิ่งที่ต้องมี
+- Windows 10 (2004+) / Windows 11 (x64)
+- Rust toolchain (`x86_64-pc-windows-msvc` + Visual Studio C++ Build Tools)
+- [Bun](https://bun.sh/) (v1.2+) หรือ Node.js 20+
+
+### ขั้นตอนการบิลด์
+```powershell
+# 1. โคลนซอร์สโค้ด
+git clone https://github.com/yutthaphon/NadaEQ.git
+cd NadaEQ
+
+# 2. ดาวน์โหลดไดรเวอร์ WHQL VB-Audio Virtual Cable สำหรับแพ็กเข้าตัวติดตั้ง NSIS
+powershell -ExecutionPolicy Bypass -File scripts\fetch-assets.ps1
+
+# 3. ติดตั้งไลบรารีหน้าเว็บและคอมไพล์ React 19 + TypeScript
+cd ui
+bun install --frozen-lockfile
+bun run build
+cd ..
+
+# 4. ตรวจ Clippy และรันชุดทดสอบ Rust ครบทั้ง 43 รายการ
+cargo clippy --workspace -- -D warnings
+cargo test --workspace
+
+# 5. สร้างตัวติดตั้ง Windows NSIS Setup (.exe)
+.\ui\node_modules\.bin\tauri.exe build --bundles nsis
+```
+
+---
+
+## โอเพนซอร์สและเครดิตไลบรารี
+- **[Tauri v2](https://tauri.app/)** (`MIT / Apache-2.0`) — เฟรมเวิร์กเดสก์ท็อปน้ำหนักเบาพร้อม Zero-WebView Tray
+- **[`wasapi`](https://github.com/HEnquist/wasapi-rs) และ [`rubato`](https://github.com/HEnquist/rubato)** (`MIT`) — ระบบจับเสียง WASAPI Process Loopback และ Adaptive Sinc Resampler
+- **[`realfft`](https://github.com/HEnquist/realfft)** (`MIT / Apache-2.0`) — วิเคราะห์สเปกตรัม RTA และ Partitioned Convolution สำหรับ FIR / HRIR
+- **[`nnnoiseless`](https://github.com/jneem/nnnoiseless)** (`BSD-3-Clause`) — เอนจิน AI ตัดเสียงรบกวนไมโครโฟน RNNoise ภาษา Rust แท้
+- **[`rtrb`](https://github.com/mgeier/rtrb)** (`MIT / Apache-2.0`) — Lock-free Ring Buffer สำหรับส่งเสียงข้ามเธรดเรียลไทม์
+- **[VB-Audio Virtual Cable](https://vb-audio.com/Cable/)** — ไดรเวอร์เสียงจำลอง WHQL (ดาวน์โหลดแยกผ่าน `scripts/fetch-assets.ps1`)

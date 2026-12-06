@@ -1,0 +1,19 @@
+# Rust & Tauri build outputs
+/target/
+/dist/
+**/*.rs.bk
+
+# Frontend dependencies & bundle
+/ui/node_modules/
+/ui/dist/
+
+# Third-party WHQL Virtual Audio Driver binaries (fetched via scripts/fetch-assets.ps1)
+/src-tauri/resources/vbcable/
+
+# IDE, OS & temporary files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+*.sha256

@@ -1,0 +1,52 @@
+/* Hallmark Studio Instrument Token System — NadaEQ Pro-Audio Hardware Obsidian */
+:root {
+  /* Chassis & Recessed Rack Surfaces */
+  --bg-chassis: #0a0c10;
+  --bg-panel: #11151c;
+  --bg-elevated: #171c25;
+  --bg-inset: #080a0d;
+  --bg-hover: #1e2532;
+  --bg-active: #242e3e;
+
+  /* Precision Hairline Borders */
+  --border-hairline: #1f2632;
+  --border-subtle: #273140;
+  --border-active: #3c4d66;
+  --border-focus: #38bdf8;
+
+  /* Typography Hierarchy */
+  --text-primary: #eef2f7;
+  --text-secondary: #9aa7b8;
+  --text-muted: #647285;
+  --text-inverse: #090c10;
+
+  /* Calibrated Audio Signal Tokens */
+  --sig-accent: #38bdf8;       /* Primary telemetry / EQ curve */
+  --sig-accent-soft: rgba(56, 189, 248, 0.16);
+  --sig-bass: #f59e0b;         /* Low band (<200 Hz) */
+  --sig-mid: #10b981;          /* Mid band (200-2500 Hz) */
+  --sig-treble: #38bdf8;       /* High band (>2500 Hz) */
+  --sig-autoeq: #22d3ee;       /* Live Real-Time Adaptive AutoEQ curve */
+  --sig-unmask: #f97316;       /* Cross-App Vocal Unmasking active duck */
+  --sig-safe: #10b981;         /* Connected / Healthy / Safe Dose */
+  --sig-warn: #f59e0b;         /* Fallback active / Caution */
+  --sig-clip: #ef4444;         /* Clipping / Hearing Safety Alert / Mute */
+
+  /* Font Stacks */
+  --font-display: "Segoe UI Variable Display", "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Noto Sans Thai", "Inter", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", "Consolas", monospace;
+
+  /* Radii & Spacing */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --gap-xs: 4px;
+  --gap-sm: 8px;
+  --gap-md: 12px;
+  --gap-lg: 18px;
+
+  /* Elevation */
+  --shadow-panel: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.35);
+}

@@ -1,0 +1,179 @@
+use crate::AppState;
+use nada_core::{AbSlot, store};
+use std::sync::atomic::Ordering;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+/// Attach Zero-WebView Background Mode close interception to the main window:
+/// Closing destroys the WebView2 process (freeing 100% of UI RAM) while keeping the Rust
+/// Audio Engine + System Tray alive in the background.
+pub fn attach_close_to_tray_handler(window: &WebviewWindow) {
+    let win_clone = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            let state = win_clone.app_handle().state::<AppState>();
+            if state.should_exit.load(Ordering::Relaxed) {
+                return;
+            }
+            api.prevent_close();
+            state.engine.set_visualizer_active(false);
+            if state.engine.config().destroy_webview_on_close {
+                let _ = win_clone.destroy();
+            } else {
+                let _ = win_clone.hide();
+            }
+        }
+    });
+}
+
+/// Focus the existing Studio window or recreate it on demand after Zero-WebView Tray destruction.
+pub fn ensure_main_window(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.engine.set_visualizer_active(true);
+
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        return;
+    }
+
+    if let Ok(win) = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("NadaEQ — Real-Time Audio Studio & Per-App Router")
+        .inner_size(1240.0, 820.0)
+        .min_inner_size(960.0, 640.0)
+        .center()
+        .build()
+    {
+        attach_close_to_tray_handler(&win);
+        let _ = win.set_focus();
+    }
+}
+
+pub fn build_system_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open_item = MenuItem::with_id(app, "open", "Open NadaEQ Studio", true, None::<&str>)?;
+    let bypass_item = MenuItem::with_id(
+        app,
+        "toggle_bypass",
+        "Toggle Global EQ Bypass",
+        true,
+        None::<&str>,
+    )?;
+    let cycle_dev_item = MenuItem::with_id(
+        app,
+        "cycle_device",
+        "Cycle Priority Output Device",
+        true,
+        None::<&str>,
+    )?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let p_flat = MenuItem::with_id(app, "preset_flat", "Preset: Flat", true, None::<&str>)?;
+    let p_harman = MenuItem::with_id(
+        app,
+        "preset_harman",
+        "Preset: Music Harman",
+        true,
+        None::<&str>,
+    )?;
+    let p_fps = MenuItem::with_id(
+        app,
+        "preset_fps",
+        "Preset: FPS Footsteps",
+        true,
+        None::<&str>,
+    )?;
+    let p_night = MenuItem::with_id(
+        app,
+        "preset_night",
+        "Preset: Late Night",
+        true,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(
+        app,
+        "safe_quit",
+        "Safe Quit (Restore Default Audio)",
+        true,
+        None::<&str>,
+    )?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &bypass_item,
+            &cycle_dev_item,
+            &sep1,
+            &p_flat,
+            &p_harman,
+            &p_fps,
+            &p_night,
+            &sep2,
+            &quit_item,
+        ],
+    )?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("NadaEQ — Real-Time Audio Studio (Rust Engine Running)")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => ensure_main_window(app),
+            "toggle_bypass" => {
+                let st = app.state::<AppState>();
+                st.engine.update_config(|c| c.global_bypass = !c.global_bypass);
+            }
+            "cycle_device" => {
+                let st = app.state::<AppState>();
+                let _ = st.engine.cycle_priority_device();
+            }
+            "preset_flat" => apply_quick_preset(app, "Flat"),
+            "preset_harman" => apply_quick_preset(app, "Music Harman"),
+            "preset_fps" => apply_quick_preset(app, "FPS Footsteps"),
+            "preset_night" => apply_quick_preset(app, "Late Night"),
+            "safe_quit" => {
+                let st = app.state::<AppState>();
+                st.should_exit.store(true, Ordering::Relaxed);
+                st.engine.shutdown_and_restore_default();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                ensure_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    let _ = builder.build(app)?;
+    Ok(())
+}
+
+fn apply_quick_preset(app: &AppHandle, preset_name: &str) {
+    let presets = store::factory_presets();
+    let Some(found) = presets.into_iter().find(|p| p.name == preset_name) else {
+        return;
+    };
+    let st = app.state::<AppState>();
+    let snap = st.engine.snapshot();
+    if let Some(dev_id) = snap.active_primary_device_id {
+        st.engine.update_config(|cfg| {
+            if let Some(prof) = cfg.devices.get_mut(&dev_id) {
+                match prof.active_slot {
+                    AbSlot::A => prof.master_eq_a = found.clone(),
+                    AbSlot::B => prof.master_eq_b = found.clone(),
+                }
+            }
+        });
+    }
+}

@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#080a0e"/>
+      <stop offset="55%" stop-color="#0f131b"/>
+      <stop offset="100%" stop-color="#0b1018"/>
+    </linearGradient>
+    <linearGradient id="eqLine" x1="740" y1="150" x2="1170" y2="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="50%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <radialGradient id="glowAmber" cx="18%" cy="30%" r="42%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowSky" cx="84%" cy="62%" r="42%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="rackGrid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1f2632" stroke-width="0.7" stroke-opacity="0.6"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="300" rx="16" fill="url(#bg)"/>
+  <rect width="1200" height="300" rx="16" fill="url(#rackGrid)"/>
+  <rect width="1200" height="300" rx="16" fill="url(#glowAmber)"/>
+  <rect width="1200" height="300" rx="16" fill="url(#glowSky)"/>
+  <rect x="1" y="1" width="1198" height="298" rx="15" stroke="#273140" stroke-width="1.5"/>
+
+  <!-- RGB Multiband Waveform & Parametric EQ Curve Artwork (Right) -->
+  <g opacity="0.88">
+    <line x1="755" y1="150" x2="1165" y2="150" stroke="#273140" stroke-width="1" stroke-dasharray="3 4"/>
+    <!-- Bass (Amber) bars -->
+    <rect x="765" y="108" width="5" height="84" rx="2.5" fill="#f59e0b" opacity="0.75"/>
+    <rect x="777" y="90" width="5" height="120" rx="2.5" fill="#f59e0b" opacity="0.9"/>
+    <rect x="789" y="116" width="5" height="68" rx="2.5" fill="#f59e0b" opacity="0.7"/>
+    <rect x="801" y="82" width="5" height="136" rx="2.5" fill="#f59e0b" opacity="0.95"/>
+    <rect x="813" y="102" width="5" height="96" rx="2.5" fill="#f59e0b" opacity="0.8"/>
+    <rect x="825" y="120" width="5" height="60" rx="2.5" fill="#f59e0b" opacity="0.68"/>
+    <!-- Mid (Emerald) bars -->
+    <rect x="843" y="96" width="5" height="108" rx="2.5" fill="#10b981" opacity="0.85"/>
+    <rect x="855" y="74" width="5" height="152" rx="2.5" fill="#10b981" opacity="0.95"/>
+    <rect x="867" y="110" width="5" height="80" rx="2.5" fill="#10b981" opacity="0.75"/>
+    <rect x="879" y="88" width="5" height="124" rx="2.5" fill="#10b981" opacity="0.88"/>
+    <rect x="891" y="122" width="5" height="56" rx="2.5" fill="#10b981" opacity="0.7"/>
+    <rect x="903" y="98" width="5" height="104" rx="2.5" fill="#10b981" opacity="0.82"/>
+    <rect x="915" y="80" width="5" height="140" rx="2.5" fill="#10b981" opacity="0.9"/>
+    <rect x="927" y="114" width="5" height="72" rx="2.5" fill="#10b981" opacity="0.72"/>
+    <!-- High (Sky) bars -->
+    <rect x="945" y="104" width="5" height="92" rx="2.5" fill="#38bdf8" opacity="0.8"/>
+    <rect x="957" y="86" width="5" height="128" rx="2.5" fill="#38bdf8" opacity="0.92"/>
+    <rect x="969" y="118" width="5" height="64" rx="2.5" fill="#38bdf8" opacity="0.72"/>
+    <rect x="981" y="94" width="5" height="112" rx="2.5" fill="#38bdf8" opacity="0.86"/>
+    <rect x="993" y="112" width="5" height="76" rx="2.5" fill="#38bdf8" opacity="0.75"/>
+    <rect x="1005" y="76" width="5" height="148" rx="2.5" fill="#38bdf8" opacity="0.95"/>
+    <rect x="1017" y="108" width="5" height="84" rx="2.5" fill="#38bdf8" opacity="0.78"/>
+    <rect x="1029" y="124" width="5" height="52" rx="2.5" fill="#38bdf8" opacity="0.65"/>
+    <rect x="1041" y="98" width="5" height="104" rx="2.5" fill="#38bdf8" opacity="0.82"/>
+    <rect x="1053" y="116" width="5" height="68" rx="2.5" fill="#38bdf8" opacity="0.7"/>
+    <rect x="1065" y="102" width="5" height="96" rx="2.5" fill="#38bdf8" opacity="0.8"/>
+    <rect x="1077" y="120" width="5" height="60" rx="2.5" fill="#38bdf8" opacity="0.66"/>
+    <rect x="1089" y="92" width="5" height="116" rx="2.5" fill="#38bdf8" opacity="0.85"/>
+    <rect x="1101" y="114" width="5" height="72" rx="2.5" fill="#38bdf8" opacity="0.7"/>
+    <rect x="1113" y="126" width="5" height="48" rx="2.5" fill="#38bdf8" opacity="0.6"/>
+    <rect x="1125" y="106" width="5" height="88" rx="2.5" fill="#38bdf8" opacity="0.76"/>
+    <rect x="1137" y="122" width="5" height="56" rx="2.5" fill="#38bdf8" opacity="0.62"/>
+    <rect x="1149" y="130" width="5" height="40" rx="2.5" fill="#38bdf8" opacity="0.52"/>
+
+    <!-- Parametric EQ Response Curve Overlay -->
+    <path d="M 755 150 C 795 104, 835 178, 885 138 C 935 98, 975 162, 1025 112 C 1075 76, 1118 118, 1165 114" stroke="url(#eqLine)" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <circle cx="803" cy="126" r="5" fill="#0a0c10" stroke="#f59e0b" stroke-width="2.5"/>
+    <circle cx="917" cy="121" r="5" fill="#0a0c10" stroke="#10b981" stroke-width="2.5"/>
+    <circle cx="1025" cy="112" r="5" fill="#0a0c10" stroke="#38bdf8" stroke-width="2.5"/>
+    <circle cx="1115" cy="108" r="5" fill="#0a0c10" stroke="#38bdf8" stroke-width="2.5"/>
+  </g>
+
+  <!-- Studio Emblem -->
+  <g transform="translate(56, 58)">
+    <rect width="84" height="84" rx="18" fill="#11151c" stroke="#f59e0b" stroke-width="1.8"/>
+    <rect x="16" y="42" width="8" height="24" rx="4" fill="#f59e0b"/>
+    <rect x="29" y="28" width="8" height="38" rx="4" fill="#f59e0b" opacity="0.88"/>
+    <rect x="42" y="18" width="8" height="48" rx="4" fill="#10b981"/>
+    <rect x="55" y="30" width="8" height="36" rx="4" fill="#38bdf8"/>
+    <path d="M15 48 C27 25, 39 20, 48 36 C55 47, 61 28, 70 25" stroke="#eef2f7" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+  </g>
+
+  <!-- Title & Version Pill -->
+  <text x="162" y="100" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="48" font-weight="800" fill="#eef2f7" letter-spacing="-0.6">NadaEQ</text>
+  <g transform="translate(368, 70)">
+    <rect width="76" height="28" rx="14" fill="#261c0c" stroke="#f59e0b" stroke-width="1.3"/>
+    <text x="38" y="19" text-anchor="middle" font-family="Consolas, monospace" font-size="14" font-weight="700" fill="#fbbf24">v1.2.1</text>
+  </g>
+
+  <!-- Subtitle -->
+  <text x="164" y="136" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="17.5" font-weight="500" fill="#9aa7b8">
+    System-Wide &amp; Per-App Real-Time Audio Studio · ViPER FX · Spatial 7.1 HRTF · Smart WASAPI Router
+  </text>
+
+  <!-- Feature Pills -->
+  <g transform="translate(56, 184)" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13" font-weight="600">
+    <rect x="0" y="0" width="176" height="32" rx="8" fill="#131c29" stroke="#38bdf8" stroke-opacity="0.5"/>
+    <text x="88" y="21" text-anchor="middle" fill="#7dd3fc">Rust + Tauri v2 + React 19</text>
+
+    <rect x="188" y="0" width="186" height="32" rx="8" fill="#231a0c" stroke="#f59e0b" stroke-opacity="0.55"/>
+    <text x="281" y="21" text-anchor="middle" fill="#fcd34d">24-Band SVF &amp; 1025-Tap FIR</text>
+
+    <rect x="386" y="0" width="176" height="32" rx="8" fill="#0d231c" stroke="#10b981" stroke-opacity="0.5"/>
+    <text x="474" y="21" text-anchor="middle" fill="#6ee7b7">ViPER FX + Spatial 7.1</text>
+
+    <rect x="574" y="0" width="158" height="32" rx="8" fill="#171c25" stroke="#647285" stroke-opacity="0.6"/>
+    <text x="653" y="21" text-anchor="middle" fill="#eef2f7">Zero-RAM Tray · MIT</text>
+  </g>
+
+  <!-- Bottom engineering tagline -->
+  <text x="58" y="258" font-family="Consolas, Segoe UI, monospace" font-size="12.5" fill="#647285">
+    3ms High-Res RT Pump · Per-App Process Loopback · Real-Time AutoEQ · .sofa HRIR · 256-Tap Sinc · RNNoise AI Mic
+  </text>
+</svg>

@@ -1,0 +1,396 @@
+pub mod analyzer;
+pub mod autoeq_rt;
+pub mod comfort;
+pub mod convolution;
+pub mod eq;
+pub mod fx_rack;
+pub mod hrtf;
+pub mod mic_chain;
+pub mod spatial;
+
+pub use analyzer::{RealtimeAnalyzer, vis_bin_frequency};
+pub use autoeq_rt::RealtimeAutoEq;
+use comfort::ComfortSuite;
+pub use convolution::StereoConvolver;
+use eq::EqStudioProcessor;
+pub use fx_rack::FxRackProcessor;
+pub use hrtf::BinauralProcessor;
+pub use mic_chain::MicProcessor;
+use nada_core::{AUTOEQ_RT_BAND_COUNT, AppRule, AutoEqRealtimeConfig, DeviceProfile};
+use spatial::{StereoDelayLine, apply_constant_power_pan};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+pub const DEFAULT_SAMPLE_RATE: f32 = 48_000.0;
+pub const VIS_FFT_BINS: usize = 256;
+pub const VIS_SCOPE_LEN: usize = 512;
+pub const VIS_WAVEFORM_HISTORY: usize = 64;
+
+/// Lock-free shared 12-band vocal-energy bus for Cross-App Spectral Unmasking.
+#[derive(Debug)]
+pub struct UnmaskingBus {
+    bands_bits: [AtomicU32; AUTOEQ_RT_BAND_COUNT],
+    active: AtomicBool,
+}
+
+impl Default for UnmaskingBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UnmaskingBus {
+    pub fn new() -> Self {
+        Self {
+            bands_bits: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
+            active: AtomicBool::new(false),
+        }
+    }
+
+    pub fn publish_band_db(&self, band_idx: usize, db: f32) {
+        if band_idx < AUTOEQ_RT_BAND_COUNT {
+            self.bands_bits[band_idx].store(db.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn read_band_db(&self, band_idx: usize) -> f32 {
+        if band_idx < AUTOEQ_RT_BAND_COUNT {
+            f32::from_bits(self.bands_bits[band_idx].load(Ordering::Relaxed))
+        } else {
+            -100.0
+        }
+    }
+
+    pub fn set_active(&self, active: bool) {
+        self.active.store(active, Ordering::Relaxed);
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Relaxed)
+    }
+}
+
+pub struct ChannelStripPipeline {
+    sample_rate: f32,
+    rule: AppRule,
+    eq: EqStudioProcessor,
+    autoeq: RealtimeAutoEq,
+    fx_rack: FxRackProcessor,
+    unmasking_bus: Option<Arc<UnmaskingBus>>,
+}
+
+impl ChannelStripPipeline {
+    pub fn new(sample_rate: f32, rule: AppRule, unmasking_bus: Option<Arc<UnmaskingBus>>) -> Self {
+        let mut eq = EqStudioProcessor::new(sample_rate);
+        eq.update_profile(rule.active_eq(), false);
+        eq.snap_parameters();
+        let mut autoeq = RealtimeAutoEq::new(sample_rate);
+        autoeq.update_config(rule.autoeq.clone());
+        let mut fx_rack = FxRackProcessor::new(sample_rate);
+        fx_rack.update_config(rule.fx_rack.clone());
+        fx_rack.snap_filters();
+        Self {
+            sample_rate,
+            rule,
+            eq,
+            autoeq,
+            fx_rack,
+            unmasking_bus,
+        }
+    }
+
+    pub fn update_rule(&mut self, rule: AppRule) {
+        self.eq.update_profile(rule.active_eq(), false);
+        self.autoeq.update_config(rule.autoeq.clone());
+        self.fx_rack.update_config(rule.fx_rack.clone());
+        self.rule = rule;
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    pub fn has_unmasking_bus(&self) -> bool {
+        self.unmasking_bus.is_some()
+    }
+
+    pub fn max_unmask_duck_db(&self) -> f32 {
+        self.autoeq.max_unmask_duck_db()
+    }
+
+    pub fn is_silence_frozen(&self) -> bool {
+        self.autoeq.is_silence_frozen
+    }
+
+    /// Process interleaved stereo `f32` audio in place (zero allocation).
+    pub fn process_interleaved_stereo(&mut self, samples: &mut [f32]) {
+        if self.rule.muted {
+            samples.fill(0.0);
+            return;
+        }
+        self.autoeq.process_interleaved_stereo(
+            samples,
+            self.rule.is_unmask_source,
+            self.rule.unmask_receive,
+            self.rule.unmask_strength,
+            self.unmasking_bus.as_ref(),
+        );
+        self.fx_rack.process_interleaved_stereo(samples);
+        self.eq.process_interleaved_stereo(samples);
+        apply_constant_power_pan(samples, self.rule.pan);
+        let vol = self.rule.volume.clamp(0.0, 1.5);
+        for frame in samples.as_chunks_mut::<2>().0 {
+            frame[0] *= vol;
+            frame[1] *= vol;
+        }
+    }
+
+    pub fn live_autoeq_gains_db(&self) -> [f32; AUTOEQ_RT_BAND_COUNT] {
+        self.autoeq.live_gains_db()
+    }
+}
+
+pub struct DeviceMasterPipeline {
+    sample_rate: f32,
+    profile: DeviceProfile,
+    global_bypass: bool,
+    master_autoeq: AutoEqRealtimeConfig,
+    eq: EqStudioProcessor,
+    autoeq: RealtimeAutoEq,
+    fx_rack: FxRackProcessor,
+    binaural: BinauralProcessor,
+    comfort: ComfortSuite,
+    convolution: StereoConvolver,
+    delay: StereoDelayLine,
+}
+
+impl DeviceMasterPipeline {
+    pub fn new(sample_rate: f32, profile: DeviceProfile) -> Self {
+        let mut eq = EqStudioProcessor::new(sample_rate);
+        eq.update_profile(profile.active_eq(), false);
+        eq.snap_parameters();
+        let autoeq = RealtimeAutoEq::new(sample_rate);
+        let mut fx_rack = FxRackProcessor::new(sample_rate);
+        fx_rack.update_config(profile.fx_rack.clone());
+        fx_rack.snap_filters();
+        let mut binaural = BinauralProcessor::new(sample_rate);
+        binaural.update_config(profile.binaural.clone());
+        binaural.snap_filters();
+        let mut comfort = ComfortSuite::new(sample_rate);
+        comfort.update_config(&profile.comfort, profile.volume);
+        let mut convolution = StereoConvolver::new(sample_rate.round() as u32);
+        convolution.update_config(&profile.convolution);
+        let mut delay = StereoDelayLine::new(sample_rate, 500.0);
+        delay.set_delay_ms(profile.delay_ms);
+        delay.snap_delay();
+        Self {
+            sample_rate,
+            profile,
+            global_bypass: false,
+            master_autoeq: AutoEqRealtimeConfig::default(),
+            eq,
+            autoeq,
+            fx_rack,
+            binaural,
+            comfort,
+            convolution,
+            delay,
+        }
+    }
+
+    pub fn update_profile(&mut self, profile: DeviceProfile) {
+        self.eq.update_profile(profile.active_eq(), self.global_bypass);
+        self.fx_rack.update_config(profile.fx_rack.clone());
+        self.binaural.update_config(profile.binaural.clone());
+        self.comfort.update_config(&profile.comfort, profile.volume);
+        self.convolution.update_config(&profile.convolution);
+        self.delay.set_delay_ms(profile.delay_ms);
+        self.profile = profile;
+    }
+
+    pub fn set_global_bypass(&mut self, bypass: bool) {
+        if self.global_bypass != bypass {
+            self.global_bypass = bypass;
+            self.eq.update_profile(self.profile.active_eq(), bypass);
+        }
+    }
+
+    pub fn update_master_autoeq(&mut self, cfg: AutoEqRealtimeConfig) {
+        self.autoeq.update_config(cfg.clone());
+        self.master_autoeq = cfg;
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    pub fn short_term_lufs(&self) -> f32 {
+        self.comfort.leveler.last_short_term_lufs
+    }
+
+    pub fn is_silence_frozen(&self) -> bool {
+        self.autoeq.is_silence_frozen
+    }
+
+    pub fn learned_reference_db(&self) -> [f32; AUTOEQ_RT_BAND_COUNT] {
+        self.autoeq.learned_reference_db()
+    }
+
+    pub fn process_interleaved_stereo(&mut self, samples: &mut [f32]) {
+        if self.profile.muted {
+            samples.fill(0.0);
+            return;
+        }
+        // Audiophile Pure Direct Bit-Perfect Bypass: skip all DSP & gain trim!
+        if self.profile.bit_perfect_bypass {
+            return;
+        }
+        if !self.global_bypass {
+            self.autoeq
+                .process_interleaved_stereo(samples, false, false, 0.0, None);
+            self.fx_rack.process_interleaved_stereo(samples);
+            self.binaural.process_interleaved_stereo(samples);
+            self.convolution.process_interleaved_stereo(samples);
+            self.comfort.process_interleaved_stereo(samples);
+        }
+        // EQ runs last here so its Brickwall Safety Limiter protects against Bass/Tube/Dynamic Boost clipping!
+        self.eq.process_interleaved_stereo(samples);
+        self.delay.process_interleaved_stereo(samples);
+        let vol = self.profile.volume.clamp(0.0, 1.5);
+        for frame in samples.as_chunks_mut::<2>().0 {
+            frame[0] = (frame[0] * vol).clamp(-1.0, 1.0);
+            frame[1] = (frame[1] * vol).clamp(-1.0, 1.0);
+        }
+    }
+
+    pub fn live_autoeq_gains_db(&self) -> [f32; AUTOEQ_RT_BAND_COUNT] {
+        if self.global_bypass {
+            [0.0; AUTOEQ_RT_BAND_COUNT]
+        } else {
+            self.autoeq.live_gains_db()
+        }
+    }
+}
+
+/// Phase 1 minimal telemetry snapshot builder; full FFT/RGB/Scope/Hearing Dose implemented in Phase 3 & 5.
+#[derive(Debug, Clone)]
+pub struct TelemetrySnapshot {
+    pub active: bool,
+    pub clipping: bool,
+    pub silence_freeze: bool,
+    pub hearing_warning: bool,
+    pub peak_l: f32,
+    pub peak_r: f32,
+    pub short_term_lufs: f32,
+    pub hearing_dose_percent: f32,
+    pub spectrum_pre_db: Vec<f32>,
+    pub spectrum_post_db: Vec<f32>,
+    pub peak_hold_db: Vec<f32>,
+    pub scope_pre: Vec<f32>,
+    pub scope_post: Vec<f32>,
+    pub rgb_waveform_columns: Vec<[f32; 4]>,
+    pub autoeq_live_gains_db: [f32; AUTOEQ_RT_BAND_COUNT],
+    /// Monotonic count of total RGB waveform columns produced (eliminates duplicate/dropped column judder)
+    pub wf_seq: u32,
+}
+
+impl Default for TelemetrySnapshot {
+    fn default() -> Self {
+        Self {
+            active: false,
+            clipping: false,
+            silence_freeze: false,
+            hearing_warning: false,
+            peak_l: 0.0,
+            peak_r: 0.0,
+            short_term_lufs: -70.0,
+            hearing_dose_percent: 0.0,
+            spectrum_pre_db: vec![-96.0; VIS_FFT_BINS],
+            spectrum_post_db: vec![-96.0; VIS_FFT_BINS],
+            peak_hold_db: vec![-96.0; VIS_FFT_BINS],
+            scope_pre: vec![0.0; VIS_SCOPE_LEN],
+            scope_post: vec![0.0; VIS_SCOPE_LEN],
+            rgb_waveform_columns: vec![[0.0; 4]; VIS_WAVEFORM_HISTORY],
+            autoeq_live_gains_db: [0.0; AUTOEQ_RT_BAND_COUNT],
+            wf_seq: 0,
+        }
+    }
+}
+
+impl TelemetrySnapshot {
+    /// Pack into compact raw Little-Endian binary frame (`NadaVisFrame`, magic `0x4144414E` "NADA", 36-byte header).
+    pub fn encode_binary(&self, app_meters: &[(u32, f32, f32, f32)]) -> Vec<u8> {
+        let fft_bins = self.spectrum_pre_db.len().min(u16::MAX as usize);
+        let scope_len = self.scope_pre.len().min(u16::MAX as usize);
+        let autoeq_bands = self.autoeq_live_gains_db.len();
+        let wf_cols = self.rgb_waveform_columns.len().min(VIS_WAVEFORM_HISTORY);
+        let app_count = app_meters.len().min(u16::MAX as usize);
+
+        let float_count =
+            fft_bins * 3 + scope_len * 2 + VIS_WAVEFORM_HISTORY * 4 + autoeq_bands + app_count * 4;
+        let mut out = Vec::with_capacity(36 + float_count * 4);
+
+        let mut flags = 0u32;
+        if self.active {
+            flags |= 1 << 0;
+        }
+        if self.clipping {
+            flags |= 1 << 1;
+        }
+        if self.silence_freeze {
+            flags |= 1 << 2;
+        }
+        if self.hearing_warning {
+            flags |= 1 << 3;
+        }
+
+        out.extend_from_slice(&0x4144_414Eu32.to_le_bytes()); // 0..4   "NADA"
+        out.extend_from_slice(&flags.to_le_bytes());          // 4..8   flags
+        out.extend_from_slice(&self.peak_l.to_le_bytes());    // 8..12  peak_l
+        out.extend_from_slice(&self.peak_r.to_le_bytes());    // 12..16 peak_r
+        out.extend_from_slice(&self.short_term_lufs.to_le_bytes()); // 16..20 lufs
+        out.extend_from_slice(&self.hearing_dose_percent.to_le_bytes()); // 20..24 dose
+        out.extend_from_slice(&(fft_bins as u16).to_le_bytes());     // 24..26
+        out.extend_from_slice(&(scope_len as u16).to_le_bytes());    // 26..28
+        out.extend_from_slice(&(autoeq_bands as u16).to_le_bytes()); // 28..30
+        out.extend_from_slice(&(app_count as u16).to_le_bytes());    // 30..32
+        out.extend_from_slice(&self.wf_seq.to_le_bytes());           // 32..36 monotonic wf column seq
+
+        for &v in &self.spectrum_pre_db[..fft_bins] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &v in &self.spectrum_post_db[..fft_bins] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &v in &self.peak_hold_db[..fft_bins] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &v in &self.scope_pre[..scope_len] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &v in &self.scope_post[..scope_len] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in 0..VIS_WAVEFORM_HISTORY {
+            let col = if i < wf_cols {
+                self.rgb_waveform_columns[i]
+            } else {
+                [0.0; 4]
+            };
+            for &v in &col {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        for &v in &self.autoeq_live_gains_db {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &(pid, pl, pr, duck_db) in &app_meters[..app_count] {
+            out.extend_from_slice(&(pid as f32).to_le_bytes());
+            out.extend_from_slice(&pl.to_le_bytes());
+            out.extend_from_slice(&pr.to_le_bytes());
+            out.extend_from_slice(&duck_db.to_le_bytes());
+        }
+        out
+    }
+}
+

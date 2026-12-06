@@ -1,0 +1,15 @@
+[package]
+name = "nada-dsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nada-core.workspace = true
+realfft.workspace = true
+rtrb.workspace = true
+rubato.workspace = true
+hound.workspace = true
+nnnoiseless.workspace = true
+thiserror.workspace = true
+log.workspace = true

@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nada-core",
+    "crates/nada-dsp",
+    "crates/nada-audio",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "1.2.1"
+edition = "2024"
+license = "MIT"
+authors = ["NadaEQ"]
+
+[workspace.dependencies]
+nada-core = { path = "crates/nada-core" }
+nada-dsp = { path = "crates/nada-dsp" }
+nada-audio = { path = "crates/nada-audio" }
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+log = "0.4"
+parking_lot = "0.13.0"
+rtrb = "0.4.1"
+realfft = "3.5.1"
+rubato = "5.1.0"
+hound = "3.5.1"
+nnnoiseless = { version = "0.5.2", default-features = false }
+wasapi = "0.28.0"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+windows = { version = "0.62.2", features = [
+    "Foundation",
+    "Win32_Foundation",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+    "Devices_Custom",
+] }
+tauri = { version = "2.13.0", features = ["tray-icon", "image-png", "image-ico"] }
+tauri-build = "2.8.0"
+tauri-plugin-global-shortcut = "2.4.1"
+tauri-plugin-autostart = "2.7.0"

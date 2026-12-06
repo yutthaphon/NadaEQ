@@ -1,0 +1,790 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NadaEQ — Open-Source Windows Real-Time Audio Equalizer, ViPER FX, Spatial 7.1 &amp; Per-App Router</title>
+    <meta
+      name="description"
+      content="Open-source (MIT) Windows System-Wide & Per-App Real-Time Audio Equalizer (24-Band Cytomic SVF & 1025-Tap Linear-Phase FIR), ViPER Psychoacoustic FX Rack, Binaural Virtual 7.1 (.sofa HRTF), Smart Multi-Device WASAPI Router & AI Mic Studio built in Rust + Tauri v2 + React 19."
+    />
+    <meta property="og:title" content="NadaEQ — Open-Source Windows Audio Studio, ViPER FX, Spatial 7.1 & Per-App Router" />
+    <meta
+      property="og:description"
+      content="24-Band Parametric & 1025-Tap Linear-Phase FIR EQ, Real-Time AutoEQ, 5-Module ViPER FX Rack, Virtual 7.1 (.sofa HRIR), Per-App Process Loopback & Zero-WebView Tray in a 3.04 MB Rust suite."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://yutthaphon.github.io/NadaEQ/" />
+    <meta property="og:image" content="https://yutthaphon.github.io/NadaEQ/images/eq-studio.png" />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <!-- N5 Floating Pill Navigation -->
+    <div class="nav-wrap">
+      <header class="nav-pill">
+        <a class="brand" href="#top">
+          <img src="favicon.svg" alt="" />
+          <span>NadaEQ</span>
+          <span class="version-pill brand-ver">v1.2.1</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#showcase" data-en="Studio Tour" data-th="ตัวอย่างหน้าจอ">Studio Tour</a>
+          <a href="#features" data-en="DSP Engine" data-th="ความสามารถ">DSP Engine</a>
+          <a href="#compare" data-en="Comparison" data-th="เปรียบเทียบ">Comparison</a>
+          <a href="#architecture" data-en="Architecture" data-th="สถาปัตยกรรม">Architecture</a>
+          <a href="#download" data-en="Download" data-th="ดาวน์โหลด">Download</a>
+        </nav>
+
+        <div class="nav-actions">
+          <button
+            id="lang-toggle-btn"
+            type="button"
+            class="btn lang-toggle"
+            aria-label="Switch Language"
+          >
+            🌐 English (EN)
+          </button>
+          <a
+            class="btn btn-sm nav-github"
+            href="https://github.com/yutthaphon/NadaEQ"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+          <a
+            class="btn btn-primary btn-sm"
+            href="https://github.com/yutthaphon/NadaEQ/releases/download/v1.2.1/NadaEQ_1.2.1_x64-setup.exe"
+            data-en="⬇ Setup v1.2.1"
+            data-th="⬇ ติดตั้ง v1.2.1"
+          >
+            ⬇ Setup v1.2.1
+          </a>
+        </div>
+      </header>
+    </div>
+
+    <main id="top">
+      <!-- Split Studio Hero -->
+      <section class="hero">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <div class="hero-tags">
+              <span class="tag tag-amber">Windows 10 / 11 x64</span>
+              <span class="tag tag-emerald">MIT Open Source</span>
+              <span class="tag tag-sky">Rust · Tauri v2 · React 19</span>
+            </div>
+
+            <h1 class="hero-title">
+              <span data-en="Mastering-grade audio DSP &amp; per-app routing for" data-th="สตูดิโอปรับแต่งเสียง EQ, ViPER FX และแยกเสียงรายแอปบน">Mastering-grade audio DSP &amp; per-app routing for</span>
+              <span class="accent" data-en="every Windows output." data-th="Windows แบบโอเพนซอร์ส">every Windows output.</span>
+            </h1>
+
+            <p
+              class="hero-lead"
+              data-en="NadaEQ unifies a 24-Band Cytomic SVF & 1025-Tap Linear-Phase FIR Equalizer, Real-Time Adaptive AutoEQ, 5-Module ViPER / FxSound FX Rack, Binaural Virtual 7.1 (.sofa HRTF), Per-App Process Loopback Router, and RNNoise AI Mic Studio — inside one 3.04 MB installer with Zero-WebView Tray Mode."
+              data-th="NadaEQ รวมอีควอไลเซอร์ 24-Band SVF & 1025-Tap Linear-Phase FIR, Real-Time AutoEQ, แผงเอฟเฟกต์ ViPER / FxSound 5 โมดูล, เสียงรอบทิศทาง Virtual 7.1 (.sofa HRTF), มิกเซอร์แยกเสียงรายแอปด้วย Process Loopback และ AI ไมโครโฟน RNNoise ไว้ในตัวติดตั้งเดียวเพียง 3.04 MB พร้อมโหมด Zero-WebView Tray"
+            >
+              NadaEQ unifies a 24-Band Cytomic SVF &amp; 1025-Tap Linear-Phase FIR Equalizer, Real-Time Adaptive AutoEQ, 5-Module ViPER / FxSound FX Rack, Binaural Virtual 7.1 (.sofa HRTF), Per-App Process Loopback Router, and RNNoise AI Mic Studio — inside one 3.04 MB installer with Zero-WebView Tray Mode.
+            </p>
+
+            <div class="hero-ctas">
+              <a
+                class="btn btn-primary"
+                href="https://github.com/yutthaphon/NadaEQ/releases/download/v1.2.1/NadaEQ_1.2.1_x64-setup.exe"
+                data-en="⬇ Download Setup v1.2.1 (3.04 MB)"
+                data-th="⬇ ดาวน์โหลดตัวติดตั้ง v1.2.1 (3.04 MB)"
+              >
+                ⬇ Download Setup v1.2.1 (3.04 MB)
+              </a>
+              <a
+                class="btn btn-sky"
+                href="https://github.com/yutthaphon/NadaEQ"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-en="Source Code ↗"
+                data-th="ดูซอร์สโค้ด ↗"
+              >
+                Source Code ↗
+              </a>
+              <a
+                class="btn"
+                href="https://github.com/yutthaphon/NadaEQ/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-en="Release Notes"
+                data-th="รายละเอียดเวอร์ชัน"
+              >
+                Release Notes
+              </a>
+            </div>
+
+            <div class="hero-meta">
+              <span data-en="✓ Bundled WHQL Virtual Cable" data-th="✓ รวมไดรเวอร์ WHQL Virtual Cable ในตัว">✓ Bundled WHQL Virtual Cable</span>
+              <span data-en="✓ Crash-Safe Watchdog Restore" data-th="✓ Watchdog คืนค่าหูฟังหลักอัตโนมัติ">✓ Crash-Safe Watchdog Restore</span>
+              <span data-en="✓ 120–240 Hz Sub-Pixel Waveform" data-th="✓ กราฟคลื่น RGB ลื่น 120–240 Hz">✓ 120–240 Hz Sub-Pixel Waveform</span>
+            </div>
+          </div>
+
+          <figure class="studio-figure">
+            <img
+              src="images/eq-studio.png"
+              alt="NadaEQ v1.2.1 EQ & Real-Time AutoEQ Studio"
+              width="1264"
+              height="781"
+            />
+            <figcaption>
+              <span data-en="NadaEQ v1.2.1 — EQ & Real-Time AutoEQ Studio" data-th="NadaEQ v1.2.1 — หน้า EQ & Real-Time AutoEQ Studio">NadaEQ v1.2.1 — EQ &amp; Real-Time AutoEQ Studio</span>
+              <span>1264 × 781 · 3ms RT Engine</span>
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- Honest Measured Engineering Proof Strip -->
+      <section class="metrics-strip" aria-label="Measured Engineering Specifications">
+        <div class="container metrics-grid">
+          <div class="metric-cell">
+            <span class="metric-val">3.0 ms</span>
+            <span class="metric-label" data-en="Windows High-Res Waitable Timer RT pump" data-th="เธรดเสียง High-Res Waitable Timer แยกอิสระ">Windows High-Res Waitable Timer RT pump</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-val">3.04 MB</span>
+            <span class="metric-label" data-en="NSIS Setup including WHQL Virtual Driver" data-th="ขนาดตัวติดตั้งรวมไดรเวอร์ WHQL Virtual Cable">NSIS Setup including WHQL Virtual Driver</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-val">0 MB</span>
+            <span class="metric-label" data-en="WebView2 GUI RAM when minimized to Tray" data-th="RAM ฝั่งหน้าต่างเมื่อพับลง System Tray">WebView2 GUI RAM when minimized to Tray</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-val">1025-Tap</span>
+            <span class="metric-label" data-en="Linear-Phase FIR EQ + 256-Tap Sinc Resampler" data-th="Linear-Phase FIR EQ + 256-Tap Sinc Resampler">Linear-Phase FIR EQ + 256-Tap Sinc Resampler</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-val">43 / 43</span>
+            <span class="metric-label" data-en="Passing Rust DSP, routing & telemetry tests" data-th="ชุดทดสอบอัตโนมัติ Rust DSP & Routing ผ่านครบ">Passing Rust DSP, routing &amp; telemetry tests</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Interactive 6-Module Studio Rack Showcase -->
+      <section class="section" id="showcase">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker" data-en="Interactive Studio Tour" data-th="สำรวจทุกโมดูลจริง">Interactive Studio Tour</div>
+              <h2 class="section-title" data-en="Inspect every workspace module" data-th="เจาะลึกทั้ง 6 โมดูลของ NadaEQ v1.2.1">Inspect every workspace module</h2>
+            </div>
+            <p
+              class="section-desc"
+              data-en="Real unretouched 1:1 captures from NadaEQ v1.2.1 running live on Windows with 3ms non-blocking DSP, RGB Multiband Waveform, and active Per-App Process Loopback."
+              data-th="ภาพหน้าจอจริง 1:1 จาก NadaEQ v1.2.1 ที่ทำงานสดบน Windows พร้อมคลื่น RGB Multiband, เอนจินเสียง 3ms และ Per-App Process Loopback — กดสลับภาษา EN / TH ที่แถบด้านบนได้ทันที"
+            >
+              Real unretouched 1:1 captures from NadaEQ v1.2.1 running live on Windows with 3ms non-blocking DSP, RGB Multiband Waveform, and active Per-App Process Loopback.
+            </p>
+          </div>
+
+          <div class="rack-tabs" role="tablist" aria-label="NadaEQ Studio Modules">
+            <button type="button" class="rack-tab" role="tab" aria-selected="true" data-tab="studio" data-en="🎚 EQ & AutoEQ Studio" data-th="🎚 EQ & AutoEQ Studio">🎚 EQ &amp; AutoEQ Studio</button>
+            <button type="button" class="rack-tab" role="tab" aria-selected="false" data-tab="fx" data-en="🎛 ViPER / FX Rack" data-th="🎛 แผงเอฟเฟกต์ ViPER FX">🎛 ViPER / FX Rack</button>
+            <button type="button" class="rack-tab" role="tab" aria-selected="false" data-tab="spatial" data-en="🌐 Spatial 7.1 / HRTF" data-th="🌐 Spatial 7.1 / HRTF">🌐 Spatial 7.1 / HRTF</button>
+            <button type="button" class="rack-tab" role="tab" aria-selected="false" data-tab="apps" data-en="🎧 Per-App Mixer" data-th="🎧 มิกเซอร์แยกแอป">🎧 Per-App Mixer</button>
+            <button type="button" class="rack-tab" role="tab" aria-selected="false" data-tab="devices" data-en="🔀 Device Priority & Mirror" data-th="🔀 จัดลำดับอุปกรณ์ & Mirror">🔀 Device Priority &amp; Mirror</button>
+            <button type="button" class="rack-tab" role="tab" aria-selected="false" data-tab="mic" data-en="🎙 Mic AI Studio" data-th="🎙 AI ไมโครโฟน">🎙 Mic AI Studio</button>
+          </div>
+
+          <div class="studio-diptych">
+            <figure class="studio-figure">
+              <img
+                id="rack-image"
+                src="images/eq-studio.png"
+                alt="NadaEQ module capture"
+                width="1264"
+                height="781"
+              />
+            </figure>
+
+            <aside class="studio-notes">
+              <h3 id="rack-title">24-Band Cytomic SVF, 1025-Tap Linear-Phase FIR &amp; Real-Time AutoEQ</h3>
+              <p id="rack-desc"></p>
+              <ul id="rack-bullets" class="spec-list"></ul>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7 Technical Capability Pillars -->
+      <section class="section" id="features">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker" data-en="Pure-Rust DSP Stack" data-th="ความสามารถหลักทั้ง 7 ด้าน">Pure-Rust DSP Stack</div>
+              <h2 class="section-title" data-en="Built from the WASAPI audio graph up" data-th="ออกแบบตั้งแต่ระดับ WASAPI ถึงหน้าจอเครื่องเสียงสตูดิโอ">Built from the WASAPI audio graph up</h2>
+            </div>
+            <p
+              class="section-desc"
+              data-en="Every filter, convolver, resampler, and neural denoiser runs with zero heap allocation on real-time threads — no Electron bloat, no accounts, no paywalls."
+              data-th="ทุกฟิลเตอร์, Convolver, Resampler และ AI ตัดเสียงรบกวนทำงานแบบ Zero-Allocation บนเธรดเรียลไทม์ ไม่มี Electron กิน RAM ไม่บังคับล็อกอิน และโอเพนซอร์ส 100%"
+            >
+              Every filter, convolver, resampler, and neural denoiser runs with zero heap allocation on real-time threads — no Electron bloat, no accounts, no paywalls.
+            </p>
+          </div>
+
+          <div class="pillars-grid">
+            <article class="pillar-card span-2">
+              <span class="pillar-num">01 · MASTERING EQ &amp; ADAPTIVE AUTOEQ</span>
+              <h3 data-en="24-Band Cytomic SVF, 1025-Tap Linear-Phase FIR & Real-Time AutoEQ" data-th="อีควอไลเซอร์ 24-Band SVF, 1025-Tap Linear-Phase FIR และ AutoEQ เรียลไทม์">24-Band Cytomic SVF, 1025-Tap Linear-Phase FIR &amp; Real-Time AutoEQ</h3>
+              <p
+                data-en="Switch seamlessly between zero-latency Minimum-Phase SVF (with 12/24/48 dB/oct slopes & All-Pass phase alignment) and 0° phase-distortion 1025-Tap Linear-Phase FIR mastering. Includes 12-band Adaptive AutoEQ with Silence Freeze, Custom Reference Learning, Squig.link Harman CSV fitting, and Equalizer APO .txt import/export."
+                data-th="สลับได้ทันทีระหว่าง Minimum-Phase SVF ไร้ดีเลย์ (รองรับความชัน 12/24/48 dB/oct และ All-Pass) กับ 1025-Tap Linear-Phase FIR เฟสตรง 0° มาพร้อม AutoEQ 12 ย่านพร้อม Silence Freeze, ปุ่มเรียนรู้โทนจากเพลงต้นแบบ, เทียบกราฟ Harman CSV และนำเข้า/ส่งออก Equalizer APO .txt"
+              >
+                Switch seamlessly between zero-latency Minimum-Phase SVF (with 12/24/48 dB/oct slopes &amp; All-Pass phase alignment) and 0° phase-distortion 1025-Tap Linear-Phase FIR mastering. Includes 12-band Adaptive AutoEQ with Silence Freeze, Custom Reference Learning, Squig.link Harman CSV fitting, and Equalizer APO .txt import/export.
+              </p>
+              <div class="pillar-chips">
+                <span class="chip">Cytomic SVF</span>
+                <span class="chip">1025-Tap FIR</span>
+                <span class="chip">All-Pass Phase</span>
+                <span class="chip">Harman CSV</span>
+                <span class="chip">APO .txt</span>
+              </div>
+            </article>
+
+            <article class="pillar-card">
+              <span class="pillar-num">02 · PSYCHOACOUSTIC FX RACK</span>
+              <h3 data-en="ViPER Bass, FxSound Clarity, 3D Haas & 6N1J Tube" data-th="แผง ViPER Bass, FxSound Clarity, 3D Haas และหลอด 6N1J">ViPER Bass, FxSound Clarity, 3D Haas &amp; 6N1J Tube</h3>
+              <p
+                data-en="5 hardware-style rotary modules: LowShelf + Sub-Harmonic Bass, +6.5 dB HighShelf + Harmonic Exciter Clarity, <140 Hz mono-protected 3D Haas Surround, 6N1J Vacuum Tube warmth, Dynamic Punch & Concert Reverb."
+                data-th="5 โมดูลปุ่มหมุนอนาล็อก: เบส LowShelf + Sub-Harmonic, Clarity HighShelf +6.5 dB + Exciter, 3D Haas ล็อกซับเบส <140 Hz, หลอด 6N1J, Dynamic Punch และ Concert Reverb"
+              >
+                5 hardware-style rotary modules: LowShelf + Sub-Harmonic Bass, +6.5 dB HighShelf + Harmonic Exciter Clarity, &lt;140 Hz mono-protected 3D Haas Surround, 6N1J Vacuum Tube warmth, Dynamic Punch &amp; Concert Reverb.
+              </p>
+              <div class="pillar-chips">
+                <span class="chip">Sub-Harmonic</span>
+                <span class="chip">6N1J Tube</span>
+                <span class="chip">Haas 3D</span>
+              </div>
+            </article>
+
+            <article class="pillar-card">
+              <span class="pillar-num">03 · BINAURAL 7.1 &amp; .SOFA HRTF</span>
+              <h3 data-en="Spatial 7.1 Surround & Custom .sofa / .wav HRIR" data-th="เสียงรอบทิศทาง 7.1 และโหลด .sofa / .wav HRIR">Spatial 7.1 Surround &amp; Custom .sofa / .wav HRIR</h3>
+              <p
+                data-en="Virtual 7.1 speaker ring with ITD delay, head-shadow ILD, pinna elevation notches (KEMAR / Wide / Nearfield), and custom AES69 .sofa or stereo .wav HRIR partitioned FFT convolution."
+                data-th="จำลองลำโพง 7.1 ด้วย ITD, ILD และ Pinna Cues (KEMAR / Wide / Nearfield) พร้อมโหลดโปรไฟล์ .sofa (AES69) หรือ .wav HRIR เข้าเอนจิน Partitioned Convolver"
+              >
+                Virtual 7.1 speaker ring with ITD delay, head-shadow ILD, pinna elevation notches (KEMAR / Wide / Nearfield), and custom AES69 .sofa or stereo .wav HRIR partitioned FFT convolution.
+              </p>
+              <div class="pillar-chips">
+                <span class="chip">Virtual 7.1</span>
+                <span class="chip">AES69 .sofa</span>
+                <span class="chip">KEMAR HRTF</span>
+              </div>
+            </article>
+
+            <article class="pillar-card span-2">
+              <span class="pillar-num">04 · PER-APP PROCESS LOOPBACK &amp; SMART ROUTING</span>
+              <h3 data-en="Pre-Master Per-App EQ/FX, Voice Unmasking & Multi-Device Priority" data-th="แยก EQ/FX รายแอป, เปิดทางเสียงพูด และจัดลำดับลำโพงอัตโนมัติ">Pre-Master Per-App EQ/FX, Voice Unmasking &amp; Multi-Device Priority</h3>
+              <p
+                data-en="Tap each application's entire process tree independently for 0–150% volume, constant-power pan, Solo/Mute, per-app EQ & FX, Cross-App Voice Unmasking, and per-app hardware output routing. Includes ordered Auto-Fallback / Auto-Reconnect and simultaneous Dual-Output Mirroring with 0–500 ms Bluetooth Lip-Sync delay."
+                data-th="จับเสียงแยกทั้งตระกูลโปรเซสของแต่ละแอปเพื่อปรับความดัง 0–150%, Pan, Solo/Mute, EQ & FX แยกแอป, Cross-App Voice Unmasking และส่งออกคนละอุปกรณ์ พร้อมสลับอุปกรณ์อัตโนมัติเมื่อเสียบ/ถอด และออกเสียงพร้อมกัน 2 อุปกรณ์พร้อมหน่วงเวลา Bluetooth 0–500 ms"
+              >
+                Tap each application's entire process tree independently for 0–150% volume, constant-power pan, Solo/Mute, per-app EQ &amp; FX, Cross-App Voice Unmasking, and per-app hardware output routing. Includes ordered Auto-Fallback / Auto-Reconnect and simultaneous Dual-Output Mirroring with 0–500 ms Bluetooth Lip-Sync delay.
+              </p>
+              <div class="pillar-chips">
+                <span class="chip">Process Loopback</span>
+                <span class="chip">Voice Unmasking</span>
+                <span class="chip">Dual Mirror</span>
+                <span class="chip">0–500ms Sync</span>
+              </div>
+            </article>
+
+            <article class="pillar-card">
+              <span class="pillar-num">05 · AUDIOPHILE DAC ENGINE</span>
+              <h3 data-en="WASAPI Exclusive, Bit-Perfect & 256-Tap Sinc" data-th="WASAPI Exclusive, Bit-Perfect และ 256-Tap Sinc">WASAPI Exclusive, Bit-Perfect &amp; 256-Tap Sinc</h3>
+              <p
+                data-en="Lock DACs directly in WASAPI Exclusive Mode (Float32 / 24-bit PCM / 16-bit TPDF Dither), engage Pure Direct Bit-Perfect Bypass, or resample via rubato 5.1 256-Tap BlackmanHarris2 Sinc with 20 ms Bluetooth pre-roll."
+                data-th="ล็อกสั่งงาน DAC ตรงใน WASAPI Exclusive Mode, สวิตช์ Pure Direct Bit-Perfect Bypass หรือปรับอัตราแซมเปิลด้วย rubato 5.1 256-Tap BlackmanHarris2 Sinc พร้อม Pre-roll 20 ms"
+              >
+                Lock DACs directly in WASAPI Exclusive Mode (Float32 / 24-bit PCM / 16-bit TPDF Dither), engage Pure Direct Bit-Perfect Bypass, or resample via rubato 5.1 256-Tap BlackmanHarris2 Sinc with 20 ms Bluetooth pre-roll.
+              </p>
+              <div class="pillar-chips">
+                <span class="chip">Exclusive Mode</span>
+                <span class="chip">256-Tap Sinc</span>
+                <span class="chip">TPDF Dither</span>
+              </div>
+            </article>
+
+            <article class="pillar-card">
+              <span class="pillar-num">06 · AI MIC &amp; AUTO-SWITCH</span>
+              <h3 data-en="RNNoise AI Mic Studio & Foreground Auto-Profile" data-th="AI ไมโครโฟน RNNoise และสลับโปรไฟล์ตามเกมอัตโนมัติ">RNNoise AI Mic Studio &amp; Foreground Auto-Profile</h3>
+              <p
+                data-en="Pure-Rust nnnoiseless AI denoiser + VAD + Gate + Compressor + De-Esser for crystal-clear voice chat, plus automatic non-destructive profile overlays whenever a foreground game or DAW gains focus."
+                data-th="AI ตัดเสียงรบกวน nnnoiseless + VAD + Gate + Compressor + De-Esser พร้อมตรวจจับหน้าต่างเกมหรือโปรแกรมเบื้องหน้าเพื่อสลับโปรไฟล์ EQ/Spatial อัตโนมัติ"
+              >
+                Pure-Rust nnnoiseless AI denoiser + VAD + Gate + Compressor + De-Esser for crystal-clear voice chat, plus automatic non-destructive profile overlays whenever a foreground game or DAW gains focus.
+              </p>
+              <div class="pillar-chips">
+                <span class="chip">nnnoiseless</span>
+                <span class="chip">Auto-Switch</span>
+                <span class="chip">Global Hotkeys</span>
+              </div>
+            </article>
+
+            <article class="pillar-card">
+              <span class="pillar-num">07 · 120–240 HZ UI &amp; ZERO-RAM TRAY</span>
+              <h3 data-en="Sub-Pixel Waveform, NIOSH Guard & 0 MB Tray" data-th="กราฟ 120–240 Hz, ถนอมหู NIOSH และ Zero-RAM Tray">Sub-Pixel Waveform, NIOSH Guard &amp; 0 MB Tray</h3>
+              <p
+                data-en="Monotonic wf_seq binary telemetry drives silky sub-pixel RGB waveform scrolling and 66 Hz GPU scaleX app meters. Closing the window destroys WebView2 (0 MB GUI RAM) while tracking NIOSH 85 dB hearing dose."
+                data-th="ส่งข้อมูลภาพแบบ Binary พร้อมตัวนับ wf_seq ให้กราฟคลื่น RGB และแถบวัดเสียง GPU 66 Hz ลื่นเนียน พับลง Tray คืน RAM หน้าจอ 0 MB พร้อมเฝ้าระวังระดับเสียงถนอมหู NIOSH 85 dB"
+              >
+                Monotonic wf_seq binary telemetry drives silky sub-pixel RGB waveform scrolling and 66 Hz GPU scaleX app meters. Closing the window destroys WebView2 (0 MB GUI RAM) while tracking NIOSH 85 dB hearing dose.
+              </p>
+              <div class="pillar-chips">
+                <span class="chip">Zero-JSON IPC</span>
+                <span class="chip">NIOSH 85dB</span>
+                <span class="chip">0 MB GUI RAM</span>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Feature Comparison Table -->
+      <section class="section" id="compare">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker" data-en="Comparison" data-th="เปรียบเทียบความสามารถ">Comparison</div>
+              <h2 class="section-title" data-en="How NadaEQ compares with Windows audio suites" data-th="เปรียบเทียบ NadaEQ กับโปรแกรมปรับแต่งเสียงยอดนิยมบน Windows">How NadaEQ compares with Windows audio suites</h2>
+            </div>
+            <p
+              class="section-desc"
+              data-en="One lightweight open-source Rust tool replacing separate APO equalizers, commercial bass/surround enhancers, per-app mixers, and virtual bus routers."
+              data-th="รวมความสามารถของโปรแกรม EQ, ตัวแต่งเบส/เซอร์ราวด์, มิกเซอร์รายแอป และตัวแยกเสียงหลายอุปกรณ์ไว้ในโปรแกรมโอเพนซอร์สน้ำหนักเบาเพียงตัวเดียว"
+            >
+              One lightweight open-source Rust tool replacing separate APO equalizers, commercial bass/surround enhancers, per-app mixers, and virtual bus routers.
+            </p>
+          </div>
+
+          <div class="table-wrap">
+            <table class="cmp-table">
+              <thead>
+                <tr>
+                  <th data-en="Feature / Capability" data-th="ความสามารถ / ฟีเจอร์">Feature / Capability</th>
+                  <th class="col-nada">NadaEQ</th>
+                  <th>EQ APO + Peace</th>
+                  <th>FxSound</th>
+                  <th>SteelSeries Sonar</th>
+                  <th>Voicemeeter</th>
+                  <th>EarTrumpet</th>
+                  <th>Boom 3D</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td data-en="License & Pricing" data-th="ลิขสิทธิ์และราคา">License &amp; Pricing</td>
+                  <td class="col-nada cmp-yes" data-en="Free (MIT)" data-th="ฟรี (MIT)">Free (MIT)</td>
+                  <td>GPL</td>
+                  <td>GPL-3.0</td>
+                  <td data-en="Account / GG" data-th="บังคับบัญชี">Account / GG</td>
+                  <td data-en="Donationware" data-th="บริจาค">Donationware</td>
+                  <td>MIT</td>
+                  <td data-en="Paid" data-th="เสียเงิน">Paid</td>
+                </tr>
+                <tr>
+                  <td data-en="24-Band Parametric + 10/31-Band Graphic EQ" data-th="24-Band Parametric + 10/31-Band Graphic EQ">24-Band Parametric + 10/31-Band Graphic EQ</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-yes">✅</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-yes">✅</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-part">⚠️</td>
+                </tr>
+                <tr>
+                  <td data-en="1025-Tap Linear-Phase FIR & All-Pass Phase" data-th="1025-Tap Linear-Phase FIR & All-Pass Phase">1025-Tap Linear-Phase FIR &amp; All-Pass Phase</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                </tr>
+                <tr>
+                  <td data-en="Real-Time Adaptive AutoEQ + Reference Learner" data-th="Real-Time Adaptive AutoEQ + เรียนรู้โทนต้นแบบ">Real-Time Adaptive AutoEQ + Reference Learner</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                </tr>
+                <tr>
+                  <td data-en="ViPER Bass / Clarity / 6N1J Tube / Reverb FX" data-th="แผง ViPER Bass / Clarity / 6N1J Tube / Reverb">ViPER Bass / Clarity / 6N1J Tube / Reverb FX</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-yes">✅</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-yes">✅</td>
+                </tr>
+                <tr>
+                  <td data-en="Binaural Virtual 7.1 + Custom .sofa / .wav HRIR" data-th="Virtual 7.1 + โหลดไฟล์ .sofa / .wav HRIR">Binaural Virtual 7.1 + Custom .sofa / .wav HRIR</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-yes">✅</td>
+                </tr>
+                <tr>
+                  <td data-en="Isolated Per-App EQ, FX & Pan (Pre-Master)" data-th="แยก EQ, FX และ Pan รายโปรแกรมก่อน Master">Isolated Per-App EQ, FX &amp; Pan (Pre-Master)</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                </tr>
+                <tr>
+                  <td data-en="Per-App Smart Output Router & Auto-Fallback" data-th="แยกช่องขาออกรายแอป + สลับอุปกรณ์อัตโนมัติ">Per-App Smart Output Router &amp; Auto-Fallback</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                </tr>
+                <tr>
+                  <td data-en="Dual-Output Mirroring + 0–500 ms Lip-Sync Delay" data-th="ออกพร้อมกัน 2 อุปกรณ์ + แก้ดีเลย์ Bluetooth 0–500 ms">Dual-Output Mirroring + 0–500 ms Lip-Sync Delay</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                </tr>
+                <tr>
+                  <td data-en="Cross-App Voice Unmasking (Spectral Auto-Duck)" data-th="Cross-App Voice Unmasking (หลบย่านเสียงพูด)">Cross-App Voice Unmasking (Spectral Auto-Duck)</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                </tr>
+                <tr>
+                  <td data-en="WASAPI Exclusive + 256-Tap Sinc + Bit-Perfect" data-th="WASAPI Exclusive + 256-Tap Sinc + Bit-Perfect">WASAPI Exclusive + 256-Tap Sinc + Bit-Perfect</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                </tr>
+                <tr>
+                  <td data-en="RNNoise AI Microphone Studio (nnnoiseless)" data-th="AI ตัดเสียงรบกวนไมค์ (nnnoiseless RNNoise)">RNNoise AI Microphone Studio (nnnoiseless)</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-yes">✅</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                </tr>
+                <tr>
+                  <td data-en="Foreground Game/App Auto-Profile Switcher" data-th="สลับโปรไฟล์ตามเกม/แอปเบื้องหน้าอัตโนมัติ">Foreground Game/App Auto-Profile Switcher</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                </tr>
+                <tr>
+                  <td data-en="NIOSH 85 dB Hearing Safety Dose Monitor" data-th="ระบบคำนวณเสียงสะสมถนอมหู (NIOSH 85 dB)">NIOSH 85 dB Hearing Safety Dose Monitor</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-no">❌</td>
+                </tr>
+                <tr>
+                  <td data-en="Zero-WebView Tray Mode (0 MB GUI RAM)" data-th="Zero-WebView Tray (ปิดหน้าต่างเหลือ GUI 0 MB)">Zero-WebView Tray Mode (0 MB GUI RAM)</td>
+                  <td class="col-nada cmp-yes">✅</td>
+                  <td class="cmp-yes">✅</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-no">❌</td>
+                  <td class="cmp-part">⚠️</td>
+                  <td class="cmp-yes">✅</td>
+                  <td class="cmp-part">⚠️</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p
+            class="table-legend"
+            data-en="Legend: ✅ Full built-in support  ·  ⚠️ Partial, manual setup, or plugin required  ·  ❌ Not available"
+            data-th="คำอธิบาย: ✅ รองรับเต็มรูปแบบในตัว  ·  ⚠️ รองรับบางส่วนหรือต้องติดตั้งเสริม/ตั้งค่าเอง  ·  ❌ ไม่มีฟีเจอร์นี้"
+          >
+            Legend: ✅ Full built-in support &nbsp;·&nbsp; ⚠️ Partial, manual setup, or plugin required &nbsp;·&nbsp; ❌ Not available
+          </p>
+        </div>
+      </section>
+
+      <!-- Architecture & Crash-Safe Hardening -->
+      <section class="section" id="architecture">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker" data-en="Real-Time Audio Safety" data-th="สถาปัตยกรรมและความปลอดภัย">Real-Time Audio Safety</div>
+              <h2 class="section-title" data-en="Three-thread zero-stall DSP & crash-safe watchdog" data-th="เอนจิน 3 เธรดไร้สะดุดพร้อม Watchdog คืนค่าลำโพงอัตโนมัติ">Three-thread zero-stall DSP &amp; crash-safe watchdog</h2>
+            </div>
+            <p
+              class="section-desc"
+              data-en="OS device scans and COM metering never touch the 3.0 ms real-time audio pump, while SafeExitWatchdog protects your Windows default output across exits and power cuts."
+              data-th="แยกงานสแกนระบบและ COM ออกจากเธรดเสียง 3.0 ms อย่างเด็ดขาด ป้องกันอาการกระตุกทุกชนิด และมี SafeExitWatchdog คืนค่าหูฟังหลักเสมอหากปิดแอปหรือไฟดับ"
+            >
+              OS device scans and COM metering never touch the 3.0 ms real-time audio pump, while SafeExitWatchdog protects your Windows default output across exits and power cuts.
+            </p>
+          </div>
+
+          <div class="arch-grid">
+            <div class="arch-diagram">
+              <svg viewBox="0 0 640 370" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="NadaEQ 3-Thread Real-Time Audio Architecture">
+                <rect x="20" y="12" width="600" height="60" rx="10" fill="#171c25" stroke="#f59e0b" stroke-width="1.5"/>
+                <text x="320" y="36" text-anchor="middle" fill="#eef2f7" font-family="Plus Jakarta Sans, sans-serif" font-size="14" font-weight="700">NadaEQ Studio UI (Tauri v2 + React 19 + Canvas 2D)</text>
+                <text x="320" y="56" text-anchor="middle" fill="#9aa7b8" font-family="JetBrains Mono, monospace" font-size="11">~102 kB gzipped · 120–240Hz Sub-Pixel RGB Waveform · Zero-WebView Tray (0 MB)</text>
+
+                <line x1="320" y1="72" x2="320" y2="102" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="4 3"/>
+                <rect x="110" y="102" width="420" height="32" rx="7" fill="#080a0d" stroke="#324055"/>
+                <text x="320" y="122" text-anchor="middle" fill="#fcd34d" font-family="JetBrains Mono, monospace" font-size="11">Zero-JSON Binary IPC (36B NadaVisFrame + Monotonic wf_seq)</text>
+
+                <line x1="120" y1="134" x2="120" y2="164" stroke="#38bdf8" stroke-width="1.6"/>
+                <line x1="320" y1="134" x2="320" y2="164" stroke="#10b981" stroke-width="1.8"/>
+                <line x1="520" y1="134" x2="520" y2="164" stroke="#f59e0b" stroke-width="1.6"/>
+
+                <rect x="20" y="164" width="192" height="66" rx="9" fill="#11151c" stroke="#38bdf8" stroke-width="1.3"/>
+                <text x="116" y="186" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700">nada-discovery</text>
+                <text x="116" y="204" text-anchor="middle" fill="#9aa7b8" font-family="IBM Plex Sans Thai, sans-serif" font-size="10.5">WASAPI Hot-Plug · Watchdog</text>
+                <text x="116" y="220" text-anchor="middle" fill="#6c7a8e" font-family="IBM Plex Sans Thai, sans-serif" font-size="10">SessionScanner · Auto-Switch</text>
+
+                <rect x="224" y="164" width="192" height="66" rx="9" fill="#0d221c" stroke="#10b981" stroke-width="1.5"/>
+                <text x="320" y="186" text-anchor="middle" fill="#10b981" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700">nada-rt-pump (3ms)</text>
+                <text x="320" y="204" text-anchor="middle" fill="#eef2f7" font-family="IBM Plex Sans Thai, sans-serif" font-size="10.5">HighResTimer · 4096-Frame Drain</text>
+                <text x="320" y="220" text-anchor="middle" fill="#6ee7b7" font-family="IBM Plex Sans Thai, sans-serif" font-size="10">Zero-Alloc FFT + 83Hz Telemetry</text>
+
+                <rect x="428" y="164" width="192" height="66" rx="9" fill="#11151c" stroke="#f59e0b" stroke-width="1.3"/>
+                <text x="524" y="186" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700">nada-meter-60hz</text>
+                <text x="524" y="204" text-anchor="middle" fill="#9aa7b8" font-family="IBM Plex Sans Thai, sans-serif" font-size="10.5">15ms High-Res Poller</text>
+                <text x="524" y="220" text-anchor="middle" fill="#6c7a8e" font-family="IBM Plex Sans Thai, sans-serif" font-size="10">Cached COM Peaks (&lt;20 us)</text>
+
+                <line x1="168" y1="230" x2="168" y2="262" stroke="#324055" stroke-width="1.5"/>
+                <line x1="320" y1="230" x2="320" y2="262" stroke="#10b981" stroke-width="1.5"/>
+                <line x1="472" y1="230" x2="472" y2="262" stroke="#324055" stroke-width="1.5"/>
+
+                <rect x="20" y="262" width="192" height="92" rx="8" fill="#171c25" stroke="#273140"/>
+                <text x="116" y="286" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700">Per-App Captures</text>
+                <text x="116" y="306" text-anchor="middle" fill="#9aa7b8" font-family="IBM Plex Sans Thai, sans-serif" font-size="10.5">Process Loopback Tree</text>
+                <text x="116" y="323" text-anchor="middle" fill="#9aa7b8" font-family="IBM Plex Sans Thai, sans-serif" font-size="10.5">Per-App EQ · FX · Pan</text>
+                <text x="116" y="340" text-anchor="middle" fill="#6c7a8e" font-family="IBM Plex Sans Thai, sans-serif" font-size="10">rtrb Lock-Free Ring</text>
+
+                <rect x="224" y="262" width="192" height="92" rx="8" fill="#171c25" stroke="#273140"/>
+                <text x="320" y="286" text-anchor="middle" fill="#f59e0b" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700">Master DSP Render</text>
+                <text x="320" y="306" text-anchor="middle" fill="#9aa7b8" font-family="IBM Plex Sans Thai, sans-serif" font-size="10.5">AutoEQ · ViPER · Spatial 7.1</text>
+                <text x="320" y="323" text-anchor="middle" fill="#9aa7b8" font-family="IBM Plex Sans Thai, sans-serif" font-size="10.5">SVF/FIR EQ · Limiter</text>
+                <text x="320" y="340" text-anchor="middle" fill="#6c7a8e" font-family="IBM Plex Sans Thai, sans-serif" font-size="10">rubato 5.1 · 20ms Pre-Roll</text>
+
+                <rect x="428" y="262" width="192" height="92" rx="8" fill="#171c25" stroke="#273140"/>
+                <text x="524" y="286" text-anchor="middle" fill="#10b981" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700">Mic AI &amp; Watchdog</text>
+                <text x="524" y="306" text-anchor="middle" fill="#9aa7b8" font-family="IBM Plex Sans Thai, sans-serif" font-size="10.5">nnnoiseless RNNoise</text>
+                <text x="524" y="323" text-anchor="middle" fill="#9aa7b8" font-family="IBM Plex Sans Thai, sans-serif" font-size="10.5">Anti-Feedback Guard</text>
+                <text x="524" y="340" text-anchor="middle" fill="#6c7a8e" font-family="IBM Plex Sans Thai, sans-serif" font-size="10">SafeExitWatchdog</text>
+              </svg>
+            </div>
+
+            <div class="safety-stack">
+              <div class="safety-item">
+                <strong data-en="1. Crash-Safe SafeExitWatchdog" data-th="1. SafeExitWatchdog คืนค่าลำโพงหลักอัตโนมัติ">1. Crash-Safe SafeExitWatchdog</strong>
+                <span data-en="Atomically saves your physical output ID to watchdog_state.json before switching Windows default playback, restoring it automatically on exit or after an unexpected power cut." data-th="บันทึกอุปกรณ์หลักลง watchdog_state.json ก่อนสลับลำโพงเริ่มต้น และคืนค่าหูฟัง/ลำโพงจริงให้ทันทีเมื่อปิดแอปหรือเปิดเครื่องใหม่หลังไฟดับ">Atomically saves your physical output ID to watchdog_state.json before switching Windows default playback, restoring it automatically on exit or after an unexpected power cut.</span>
+              </div>
+              <div class="safety-item">
+                <strong data-en="2. Strict Anti-Feedback Loop Guard" data-th="2. ระบบป้องกันเสียงหอนวนลูป 100%">2. Strict Anti-Feedback Loop Guard</strong>
+                <span data-en="Designated Virtual Sink and Virtual Microphone endpoints are hard-blocked from Priority Lists, Multi-Output Mirroring, and per-app routing targets." data-th="บล็อกไม่ให้ Virtual Sink หรือ Virtual Mic ถูกเลือกเป็นอุปกรณ์ขาออกหรือ Mirror โดยเด็ดขาด จึงไม่เกิดเสียงหอนวนลูป">Designated Virtual Sink and Virtual Microphone endpoints are hard-blocked from Priority Lists, Multi-Output Mirroring, and per-app routing targets.</span>
+              </div>
+              <div class="safety-item">
+                <strong data-en="3. Automatic Bluetooth A2DP Reconnect & 20ms Pre-Roll" data-th="3. รองรับหูฟัง Bluetooth ต่อใหม่ + Pre-Roll 20ms ไร้สะดุด">3. Automatic Bluetooth A2DP Reconnect &amp; 20ms Pre-Roll</strong>
+                <span data-en="Re-enforces Virtual Sink routing whenever Bluetooth headphones reconnect and steal Windows default playback, while a 20ms pre-roll cushion eliminates A2DP burst clicks." data-th="จัดเส้นทาง Virtual Sink ให้อัตโนมัติแม้เปิดหูฟัง Bluetooth ใหม่แล้ว Windows แย่ง Default พร้อม Pre-roll 20 ms ลดอาการสะดุด">Re-enforces Virtual Sink routing whenever Bluetooth headphones reconnect and steal Windows default playback, while a 20ms pre-roll cushion eliminates A2DP burst clicks.</span>
+              </div>
+              <div class="safety-item">
+                <strong data-en="4. Brickwall Limiter & Honest Mode Indicators" data-th="4. Brickwall Limiter กันเสียงแตก + แสดงสถานะโหมดชัดเจน">4. Brickwall Limiter &amp; Honest Mode Indicators</strong>
+                <span data-en="A sample-accurate Brickwall Safety Limiter prevents clipping under heavy bass/tube boosts, and Monitor-Only mode displays an unmistakable 1-click Activate DSP banner." data-th="มี Brickwall Safety Limiter ป้องกันเสียงแตกเมื่อดันเบสหรือหลอดสูง พร้อมแถบแจ้งเตือนชัดเจนหากยังอยู่ในโหมด Monitor Only">A sample-accurate Brickwall Safety Limiter prevents clipping under heavy bass/tube boosts, and Monitor-Only mode displays an unmistakable 1-click Activate DSP banner.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Download & Build from Source -->
+      <section class="section" id="download">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <div class="section-kicker" data-en="Release v1.2.1" data-th="ดาวน์โหลดเวอร์ชัน v1.2.1">Release v1.2.1</div>
+              <h2 class="section-title" data-en="Install in one click or build from source" data-th="ติดตั้งในคลิกเดียวหรือคอมไพล์เองจากซอร์สโค้ด">Install in one click or build from source</h2>
+            </div>
+            <p
+              class="section-desc"
+              data-en="Includes bundled Microsoft WHQL VB-Audio Virtual Cable driver with automatic SetupAPI registration, native NSIS uninstaller, safe in-place upgrades, and SHA-256 verification."
+              data-th="รวมไดรเวอร์ Microsoft WHQL VB-Audio Virtual Cable ติดตั้งอัตโนมัติผ่าน SetupAPI ตัวถอนการติดตั้ง NSIS รองรับการอัปเกรดทับโดยเก็บค่าเดิม และไฟล์ตรวจสอบ SHA-256"
+            >
+              Includes bundled Microsoft WHQL VB-Audio Virtual Cable driver with automatic SetupAPI registration, native NSIS uninstaller, safe in-place upgrades, and SHA-256 verification.
+            </p>
+          </div>
+
+          <div class="install-grid">
+            <div class="download-card featured">
+              <div class="hero-tags">
+                <span class="tag tag-amber">Windows 10 / 11 x64</span>
+                <span class="tag">3.04 MB</span>
+                <span class="tag tag-emerald">WHQL Driver Bundled</span>
+              </div>
+              <h3 data-en="Windows NSIS Setup Installer (Recommended)" data-th="ตัวติดตั้ง Windows NSIS Setup (แนะนำ)">Windows NSIS Setup Installer (Recommended)</h3>
+              <p
+                data-en="Single-file 3.04 MB Windows Setup Wizard. Installs NadaEQ Studio, bundles WHQL VB-Audio Virtual Cable, preserves settings across upgrades, and supports silent /S deployment."
+                data-th="ตัวติดตั้งไฟล์เดียวขนาด 3.04 MB ติดตั้ง NadaEQ Studio พร้อมไดรเวอร์ WHQL VB-Audio Virtual Cable อัปเกรดทับโดยไม่เสียค่าเดิม และรองรับการติดตั้งแบบเงียบ /S"
+              >
+                Single-file 3.04 MB Windows Setup Wizard. Installs NadaEQ Studio, bundles WHQL VB-Audio Virtual Cable, preserves settings across upgrades, and supports silent /S deployment.
+              </p>
+              <div class="hero-ctas">
+                <a
+                  class="btn btn-primary"
+                  href="https://github.com/yutthaphon/NadaEQ/releases/download/v1.2.1/NadaEQ_1.2.1_x64-setup.exe"
+                >
+                  ⬇ NadaEQ_1.2.1_x64-setup.exe
+                </a>
+                <a
+                  class="btn"
+                  href="https://github.com/yutthaphon/NadaEQ/releases/download/v1.2.1/NadaEQ_1.2.1_x64-setup.exe.sha256"
+                >
+                  SHA-256 File
+                </a>
+              </div>
+              <div class="sha-box">
+                SHA-256: 1cd746c1ef03d9cd144dfdb632f9356936f0484540daee58d4673266c50d4363
+              </div>
+              <div class="code-block">
+                <button
+                  type="button"
+                  class="btn btn-sm copy-btn"
+                  data-copy-target="cmd-install"
+                  data-en="Copy"
+                  data-th="คัดลอก"
+                >
+                  Copy
+                </button>
+                <pre id="cmd-install"># Silent install / in-place upgrade (Admin)
+.\NadaEQ_1.2.1_x64-setup.exe /S
+
+# Launch straight to Zero-WebView Tray (0 MB GUI)
+"C:\Program Files\NadaEQ\nada-eq.exe" --minimized
+
+# Launch directly to ViPER / FX Rack
+"C:\Program Files\NadaEQ\nada-eq.exe" --open-fx</pre>
+              </div>
+            </div>
+
+            <div class="download-card">
+              <div class="hero-tags">
+                <span class="tag tag-sky">Rust + Bun</span>
+                <span class="tag tag-emerald">43 Tests Verified</span>
+              </div>
+              <h3 data-en="Build from Source (100% Auditable)" data-th="คอมไพล์เองจากซอร์สโค้ด (ตรวจสอบได้ 100%)">Build from Source (100% Auditable)</h3>
+              <p
+                data-en="Clone directly from GitHub, fetch the WHQL VB-Audio Virtual Cable pack via scripts/fetch-assets.ps1, run all 43 Rust workspace tests, and build your own NSIS Setup installer."
+                data-th="โคลนซอร์สโค้ดจาก GitHub ดาวน์โหลดไดรเวอร์ WHQL ผ่าน scripts/fetch-assets.ps1 รันชุดทดสอบ Rust ครบ 43 ข้อ และแพ็กตัวติดตั้ง NSIS ด้วยตัวเองได้ทันที"
+              >
+                Clone directly from GitHub, fetch the WHQL VB-Audio Virtual Cable pack via scripts/fetch-assets.ps1, run all 43 Rust workspace tests, and build your own NSIS Setup installer.
+              </p>
+              <div class="code-block">
+                <button
+                  type="button"
+                  class="btn btn-sm copy-btn"
+                  data-copy-target="cmd-build"
+                  data-en="Copy"
+                  data-th="คัดลอก"
+                >
+                  Copy
+                </button>
+                <pre id="cmd-build">git clone https://github.com/yutthaphon/NadaEQ.git
+cd NadaEQ
+powershell -ExecutionPolicy Bypass -File scripts\fetch-assets.ps1
+cd ui &amp;&amp; bun install --frozen-lockfile &amp;&amp; bun run build &amp;&amp; cd ..
+cargo clippy --workspace -- -D warnings
+cargo test --workspace
+.\ui\node_modules\.bin\tauri.exe build --bundles nsis</pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Ft1 Mast-Headed Footer -->
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-mast">
+          <div class="footer-brand-block">
+            <img src="favicon.svg" alt="" />
+            <div>
+              <div class="footer-brand-name">NadaEQ Studio</div>
+              <div
+                class="footer-tagline"
+                data-en="Open-source pure-Rust real-time audio studio & per-app router for Windows."
+                data-th="สตูดิโอปรับแต่งเสียงและแยกเสียงรายแอปภาษา Rust แท้แบบโอเพนซอร์สสำหรับ Windows"
+              >
+                Open-source pure-Rust real-time audio studio &amp; per-app router for Windows.
+              </div>
+            </div>
+          </div>
+
+          <div class="footer-links">
+            <a href="https://github.com/yutthaphon/NadaEQ" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+            <a href="https://github.com/yutthaphon/NadaEQ/blob/main/README.md" target="_blank" rel="noopener noreferrer">README (EN)</a>
+            <a href="https://github.com/yutthaphon/NadaEQ/blob/main/README.th.md" target="_blank" rel="noopener noreferrer">README (TH)</a>
+            <a href="https://github.com/yutthaphon/NadaEQ/releases" target="_blank" rel="noopener noreferrer" data-en="Releases" data-th="เวอร์ชันทั้งหมด">Releases</a>
+            <a href="https://github.com/yutthaphon/NadaEQ/issues" target="_blank" rel="noopener noreferrer" data-en="Issues" data-th="แจ้งปัญหา">Issues</a>
+            <a href="https://github.com/yutthaphon/NadaEQ/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+          </div>
+        </div>
+
+        <div class="footer-colophon">
+          <span>NadaEQ v1.2.1 · MIT License · github.com/yutthaphon/NadaEQ</span>
+          <span data-en="Powered by Rust · Tauri v2 · React 19 · wasapi · rubato · realfft · nnnoiseless" data-th="พัฒนาด้วย Rust · Tauri v2 · React 19 · wasapi · rubato · realfft · nnnoiseless">Powered by Rust · Tauri v2 · React 19 · wasapi · rubato · realfft · nnnoiseless</span>
+        </div>
+      </div>
+    </footer>
+
+    <script src="app.js"></script>
+  </body>
+</html>

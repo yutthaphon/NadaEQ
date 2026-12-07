@@ -57,6 +57,14 @@ export async function setGlobalBypass(bypass: boolean): Promise<GlobalConfig> {
   return invoke<GlobalConfig>('set_global_bypass', { bypass });
 }
 
+export async function setSystemMasterVolume(volume: number): Promise<EngineSnapshot> {
+  return invoke<EngineSnapshot>('set_system_master_volume', { volume });
+}
+
+export async function setSystemMasterMute(muted: boolean): Promise<EngineSnapshot> {
+  return invoke<EngineSnapshot>('set_system_master_mute', { muted });
+}
+
 export async function setDevicePriority(priorityIds: string[]): Promise<GlobalConfig> {
   return invoke<GlobalConfig>('set_device_priority', { priorityIds });
 }

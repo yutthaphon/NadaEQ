@@ -8,6 +8,8 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Volume2,
+  VolumeX,
   Waves,
 } from 'lucide-react';
 import { exportApoTxt, fitFrCsvToHarman, importApoTxt } from '../ipc/bridge';
@@ -43,6 +45,10 @@ interface Props {
   onUpdateAppRule: (rule: AppRule) => void;
   onUpdateMasterAutoeq: (autoeq: AutoEqRealtimeConfig) => void;
   onCommitLearnedRef: () => void;
+  systemVolume: number;
+  systemMuted: boolean;
+  onSetMasterVolume: (vol: number) => void;
+  onSetMasterMute: (muted: boolean) => void;
   frameRef: React.MutableRefObject<DecodedVisFrame | null>;
 }
 
@@ -56,9 +62,14 @@ export const EqStudioPanel: React.FC<Props> = ({
   onUpdateAppRule,
   onUpdateMasterAutoeq,
   onCommitLearnedRef,
+  systemVolume,
+  systemMuted,
+  onSetMasterVolume,
+  onSetMasterMute,
   frameRef,
 }) => {
   const [selectedBandId, setSelectedBandId] = useState<number | null>(1);
+  const [draggingSysVol, setDraggingSysVol] = useState<number | null>(null);
   const [apoModalOpen, setApoModalOpen] = useState(false);
   const [apoText, setApoText] = useState('');
   const [apoStatus, setApoStatus] = useState('');
@@ -791,6 +802,55 @@ export const EqStudioPanel: React.FC<Props> = ({
                   <option value="medium">Medium (BS2B Studio)</option>
                   <option value="strong">Strong (Anti-Fatigue)</option>
                 </select>
+              </div>
+
+              <div
+                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+                title="ระดับเสียง Master ซิงค์ตรงกับ Windows System Volume (0% หรือ Mute จะตัดเสียงเงียบสนิท และส่งค่าให้ Dynamic Loudness)"
+              >
+                <button
+                  className={`btn btn-sm ${systemMuted || (draggingSysVol ?? systemVolume) <= 0.001 ? 'btn-danger active' : ''}`}
+                  style={{ padding: '4px 6px' }}
+                  onClick={() => onSetMasterMute(!systemMuted)}
+                >
+                  {systemMuted || (draggingSysVol ?? systemVolume) <= 0.001 ? (
+                    <VolumeX size={12} />
+                  ) : (
+                    <Volume2 size={12} />
+                  )}
+                </button>
+                <span style={{ fontSize: 11, whiteSpace: 'nowrap' }}>System Master</span>
+                <input
+                  type="range"
+                  className="studio-slider"
+                  style={{ flex: 1 }}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={draggingSysVol ?? systemVolume}
+                  onPointerDown={() => setDraggingSysVol(systemVolume)}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    setDraggingSysVol(v);
+                    onSetMasterVolume(v);
+                  }}
+                  onPointerUp={() => setDraggingSysVol(null)}
+                  onBlur={() => setDraggingSysVol(null)}
+                />
+                <span
+                  className="mono"
+                  style={{
+                    fontSize: 11,
+                    minWidth: 42,
+                    textAlign: 'right',
+                    color:
+                      systemMuted || (draggingSysVol ?? systemVolume) <= 0.001
+                        ? 'var(--sig-clip)'
+                        : 'var(--text-primary)',
+                  }}
+                >
+                  {systemMuted ? 'MUTE' : `${Math.round((draggingSysVol ?? systemVolume) * 100)}%`}
+                </span>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>

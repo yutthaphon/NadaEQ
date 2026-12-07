@@ -753,6 +753,10 @@ pub struct LiveAppSession {
     pub rule: AppRule,
 }
 
+fn default_unity_volume() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EngineSnapshot {
     pub engine_mode: EngineMode,
@@ -771,5 +775,9 @@ pub struct EngineSnapshot {
     pub foreground_exe: Option<String>,
     #[serde(default)]
     pub active_autoswitch_rule: Option<String>,
+    #[serde(default = "default_unity_volume")]
+    pub system_volume: f32,
+    #[serde(default)]
+    pub system_muted: bool,
     pub status_message: String,
 }

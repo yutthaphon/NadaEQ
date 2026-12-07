@@ -1,4 +1,5 @@
 use crate::resampler_mixer::{AdaptiveStereoResampler, SmoothCrossfade};
+use crate::system_volume::SharedSystemVolume;
 use nada_core::{AppRule, AutoEqRealtimeConfig, DeviceProfile, MicChainConfig, ResamplerQuality};
 use nada_dsp::{ChannelStripPipeline, DeviceMasterPipeline, MicProcessor, UnmaskingBus};
 use parking_lot::Mutex;
@@ -333,6 +334,8 @@ pub struct OutputRenderWorker {
     pub exclusive_active: Arc<AtomicBool>,
     pub requested_exclusive: bool,
     pub resampler_quality: ResamplerQuality,
+    pub apply_sys_vol_in_dsp: Arc<AtomicBool>,
+    pub endpoint_self_muted: Arc<AtomicBool>,
     pub live_lufs_bits: Arc<AtomicU32>,
     pub live_freeze: Arc<AtomicBool>,
     pub live_autoeq_gains: Arc<Mutex<[f32; nada_core::AUTOEQ_RT_BAND_COUNT]>>,
@@ -346,6 +349,7 @@ impl OutputRenderWorker {
         global_bypass: Arc<AtomicBool>,
         master_autoeq: Arc<Mutex<AutoEqRealtimeConfig>>,
         resampler_quality: ResamplerQuality,
+        shared_sys_vol: Arc<SharedSystemVolume>,
     ) -> Self {
         let (producer, consumer) = RingBuffer::<f32>::new(RING_CAPACITY_SAMPLES);
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -355,6 +359,10 @@ impl OutputRenderWorker {
         let exclusive_active = Arc::new(AtomicBool::new(false));
         let exclusive_clone = Arc::clone(&exclusive_active);
         let requested_exclusive = profile.exclusive_mode;
+        let apply_sys_vol_in_dsp = Arc::new(AtomicBool::new(requested_exclusive));
+        let apply_dsp_clone = Arc::clone(&apply_sys_vol_in_dsp);
+        let endpoint_self_muted = Arc::new(AtomicBool::new(false));
+        let self_muted_clone = Arc::clone(&endpoint_self_muted);
         let shared_profile = Arc::new(Mutex::new(profile.clone()));
         let prof_clone = Arc::clone(&shared_profile);
         let bypass_clone = Arc::clone(&global_bypass);
@@ -382,6 +390,9 @@ impl OutputRenderWorker {
                     &prof_clone,
                     &bypass_clone,
                     &autoeq_clone,
+                    &shared_sys_vol,
+                    &apply_dsp_clone,
+                    &self_muted_clone,
                     requested_exclusive,
                     resampler_quality,
                     &exclusive_clone,
@@ -408,6 +419,8 @@ impl OutputRenderWorker {
             exclusive_active,
             requested_exclusive,
             resampler_quality,
+            apply_sys_vol_in_dsp,
+            endpoint_self_muted,
             live_lufs_bits,
             live_freeze,
             live_autoeq_gains,
@@ -453,6 +466,9 @@ fn run_render_loop(
     shared_profile: &Mutex<DeviceProfile>,
     global_bypass: &AtomicBool,
     master_autoeq: &Mutex<AutoEqRealtimeConfig>,
+    shared_sys_vol: &SharedSystemVolume,
+    apply_sys_vol_in_dsp: &AtomicBool,
+    endpoint_self_muted: &AtomicBool,
     requested_exclusive: bool,
     resampler_quality: ResamplerQuality,
     exclusive_active: &AtomicBool,
@@ -530,6 +546,7 @@ fn run_render_loop(
     }
 
     exclusive_active.store(initialized_exclusive, Ordering::Relaxed);
+    apply_sys_vol_in_dsp.store(initialized_exclusive, Ordering::Relaxed);
 
     // Graceful fallback to Shared Mode if Exclusive wasn't requested or DAC rejected Exclusive lock
     if !initialized_exclusive {
@@ -592,6 +609,10 @@ fn run_render_loop(
             master.update_profile(guard.clone());
         }
         master.set_global_bypass(global_bypass.load(Ordering::Relaxed));
+        let sys_vol = shared_sys_vol.volume();
+        let sys_muted = shared_sys_vol.is_muted() || endpoint_self_muted.load(Ordering::Relaxed);
+        let apply_in_dsp = apply_sys_vol_in_dsp.load(Ordering::Relaxed);
+        master.update_system_volume(sys_vol, sys_muted, apply_in_dsp);
         if let Some(guard) = master_autoeq.try_lock() {
             master.update_master_autoeq(guard.clone());
         }

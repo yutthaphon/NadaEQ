@@ -219,6 +219,8 @@ pub fn run() {
             commands::get_factory_presets,
             commands::set_engine_mode,
             commands::set_global_bypass,
+            commands::set_system_master_volume,
+            commands::set_system_master_mute,
             commands::set_device_priority,
             commands::update_device_profile,
             commands::update_app_rule,

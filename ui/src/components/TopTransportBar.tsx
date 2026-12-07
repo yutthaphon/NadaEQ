@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Activity,
   Download,
@@ -7,6 +7,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Volume2,
+  VolumeX,
   Waves,
   Zap,
 } from 'lucide-react';
@@ -22,6 +24,8 @@ interface Props {
     clipping: boolean;
     hearingWarning: boolean;
     silenceFreeze: boolean;
+    systemVolume: number;
+    systemMuted: boolean;
   };
   installingDriver: boolean;
   onToggleBypass: () => void;
@@ -29,6 +33,8 @@ interface Props {
   onChangeMode: (mode: EngineMode, sinkId: string | null) => void;
   onInstallDriver: () => void;
   onResetDose: () => void;
+  onSetMasterVolume: (vol: number) => void;
+  onSetMasterMute: (muted: boolean) => void;
   onMinimizeToTray: () => void;
 }
 
@@ -41,6 +47,8 @@ export function extractHudMetrics(frame: DecodedVisFrame | null) {
       clipping: false,
       hearingWarning: false,
       silenceFreeze: false,
+      systemVolume: 1,
+      systemMuted: false,
     };
   }
   const peak = Math.max(frame.peakL, frame.peakR, 1e-5);
@@ -51,6 +59,8 @@ export function extractHudMetrics(frame: DecodedVisFrame | null) {
     clipping: frame.clipping,
     hearingWarning: frame.hearingWarning,
     silenceFreeze: frame.silenceFreeze,
+    systemVolume: frame.systemVolume,
+    systemMuted: frame.systemMuted,
   };
 }
 
@@ -64,9 +74,23 @@ export const TopTransportBar: React.FC<Props> = ({
   onChangeMode,
   onInstallDriver,
   onResetDose,
+  onSetMasterVolume,
+  onSetMasterMute,
   onMinimizeToTray,
 }) => {
   const virtualCandidates = snapshot.devices.filter((d) => d.is_virtual_candidate);
+  const [draggingVol, setDraggingVol] = useState<number | null>(null);
+  const lastCommittedVolRef = useRef<{ vol: number; untilMs: number }>({ vol: 1, untilMs: 0 });
+
+  const liveSysVol = visHud.systemVolume ?? snapshot.system_volume ?? 1;
+  const liveSysMuted = visHud.systemMuted ?? snapshot.system_muted ?? false;
+  const displayVol =
+    draggingVol !== null
+      ? draggingVol
+      : performance.now() < lastCommittedVolRef.current.untilMs
+        ? lastCommittedVolRef.current.vol
+        : liveSysVol;
+  const isEffectivelyMuted = liveSysMuted || displayVol <= 0.001;
 
   return (
     <header className="transport-bar">
@@ -190,6 +214,70 @@ export const TopTransportBar: React.FC<Props> = ({
 
       {/* Live Calibrated Telemetry Strip */}
       <div className="telemetry-strip">
+        {/* 2-Way Synced System Master Volume & Mute */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            paddingRight: 8,
+            borderRight: '1px solid var(--border-hairline)',
+          }}
+          title="Master Volume & Mute ซิงค์ 2 ทางกับระดับเสียง Windows System แบบเรียลไทม์"
+        >
+          <button
+            className={`btn btn-sm ${isEffectivelyMuted ? 'btn-danger active' : ''}`}
+            style={{ padding: '4px 6px' }}
+            onClick={() => onSetMasterMute(!liveSysMuted)}
+            title={liveSysMuted ? 'Unmute Master / Windows System' : 'Mute Master / Windows System'}
+          >
+            {isEffectivelyMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+          </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <span className="telemetry-label">Master</span>
+              <span
+                className="mono"
+                style={{
+                  fontSize: 10,
+                  fontWeight: 600,
+                  color: isEffectivelyMuted ? 'var(--sig-clip)' : 'var(--text-primary)',
+                }}
+              >
+                {liveSysMuted ? 'MUTED' : `${Math.round(displayVol * 100)}%`}
+              </span>
+            </div>
+            <input
+              type="range"
+              className="studio-slider"
+              style={{ width: 76 }}
+              min={0}
+              max={1}
+              step={0.01}
+              value={displayVol}
+              onPointerDown={() => setDraggingVol(liveSysVol)}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                setDraggingVol(v);
+                lastCommittedVolRef.current = { vol: v, untilMs: performance.now() + 180 };
+                onSetMasterVolume(v);
+              }}
+              onPointerUp={() => {
+                if (draggingVol !== null) {
+                  lastCommittedVolRef.current = { vol: draggingVol, untilMs: performance.now() + 180 };
+                }
+                setDraggingVol(null);
+              }}
+              onBlur={() => {
+                if (draggingVol !== null) {
+                  lastCommittedVolRef.current = { vol: draggingVol, untilMs: performance.now() + 180 };
+                }
+                setDraggingVol(null);
+              }}
+            />
+          </div>
+        </div>
+
         <div className="telemetry-cell">
           <span className="telemetry-label">Output</span>
           <span className="telemetry-val mono" style={{ maxWidth: 108, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

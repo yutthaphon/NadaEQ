@@ -8,11 +8,11 @@
   <strong>🇬🇧 English</strong> &nbsp;·&nbsp;
   <a href="README.th.md">🇹🇭 ภาษาไทย (Thai README)</a> &nbsp;·&nbsp;
   <a href="https://yutthaphon.github.io/NadaEQ/">🌐 Official Website (GitHub Pages)</a> &nbsp;·&nbsp;
-  <a href="https://github.com/yutthaphon/NadaEQ/releases/latest">⬇ Download v1.2.2</a>
+  <a href="https://github.com/yutthaphon/NadaEQ/releases/latest">⬇ Download v1.2.3</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/yutthaphon/NadaEQ/releases/latest"><img src="https://img.shields.io/badge/release-v1.2.2-f59e0b?style=flat-square" alt="Release v1.2.2" /></a>
+  <a href="https://github.com/yutthaphon/NadaEQ/releases/latest"><img src="https://img.shields.io/badge/release-v1.2.3-f59e0b?style=flat-square" alt="Release v1.2.3" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-38bdf8?style=flat-square" alt="Windows 10/11 x64" />
   <img src="https://img.shields.io/badge/stack-Rust%20%2B%20Tauri%20v2%20%2B%20React%2019-6366f1?style=flat-square" alt="Rust + Tauri v2 + React 19" />
@@ -23,11 +23,11 @@
 
 **NadaEQ** is an open-source (`MIT`) Windows **System-Wide & Per-Application Real-Time Audio Equalizer, Psychoacoustic ViPER / FxSound FX Rack, Binaural Virtual 7.1 & `.sofa` HRTF Spatial Studio, Smart Multi-Device WASAPI Router, and AI Microphone Studio** engineered in **pure Rust** with an ultra-lightweight **Tauri v2 + React 19 + Canvas 2D** hardware-rack interface.
 
-Instead of chaining fragile APO hooks, closed-source driver suites, and separate volume mixers together, NadaEQ unifies the capabilities of **Equalizer APO + Peace**, **FxSound**, **ViPER4Android**, **Wavelet**, **SteelSeries Sonar**, **EarTrumpet**, and **Voicemeeter** inside a single `3.05 MB` Windows installer — powered by a **3-thread non-blocking real-time engine** (`3.0 ms` Windows High-Resolution Waitable Timer), **Ultra-Low-RAM WebView2 Diet** (`~46–73 MB` open window, `2.9 MB` Rust engine + `0 MB` WebView2 in **1-Click Zero-WebView Tray**), **Single-Instance Guard**, and a **Crash-Safe Watchdog** that guarantees your physical headphones/speakers are always restored.
+Instead of chaining fragile APO hooks, closed-source driver suites, and separate volume mixers together, NadaEQ unifies the capabilities of **Equalizer APO + Peace**, **FxSound**, **ViPER4Android**, **Wavelet**, **SteelSeries Sonar**, **EarTrumpet**, and **Voicemeeter** inside a single `3.07 MB` Windows installer — powered by a **3-thread non-blocking real-time engine** (`3.0 ms` Windows High-Resolution Waitable Timer), **Ultra-Low-RAM WebView2 Diet** (`~46–73 MB` open window, `2.9 MB` Rust engine + `0 MB` WebView2 in **1-Click Zero-WebView Tray**), **Single-Instance Guard**, and a **Crash-Safe Watchdog** that guarantees your physical headphones/speakers are always restored.
 
 ---
 
-## Screenshots (v1.2.2)
+## Screenshots (v1.2.3)
 
 <table>
   <tr>
@@ -164,18 +164,18 @@ NadaEQ is engineered so a crash, disconnect, or misconfiguration can **never lea
 
 ## Download & Installation
 
-### Recommended: Single-File Windows Setup Installer (`v1.2.2`)
-Download from [**GitHub Releases (v1.2.2)**](https://github.com/yutthaphon/NadaEQ/releases/latest):
+### Recommended: Single-File Windows Setup Installer (`v1.2.3`)
+Download from [**GitHub Releases (v1.2.3)**](https://github.com/yutthaphon/NadaEQ/releases/latest):
 
 | Artifact | Size | Description |
 |---|---:|---|
-| [**`NadaEQ_1.2.2_x64-setup.exe`**](https://github.com/yutthaphon/NadaEQ/releases/download/v1.2.2/NadaEQ_1.2.2_x64-setup.exe) | `3.05 MB` | Native NSIS Setup Wizard & Uninstaller (installs NadaEQ Studio, bundles WHQL VB-Audio Virtual Cable driver with automatic SetupAPI registration, Start Menu/Desktop shortcuts & safe in-place upgrades) |
-| [`NadaEQ_1.2.2_x64-setup.exe.sha256`](https://github.com/yutthaphon/NadaEQ/releases/download/v1.2.2/NadaEQ_1.2.2_x64-setup.exe.sha256) | — | SHA-256 checksum (`6567b9dae271a6a46f1273cd6ea14bd95a02ed64162e191a87230364f121c134`) |
+| [**`NadaEQ_1.2.3_x64-setup.exe`**](https://github.com/yutthaphon/NadaEQ/releases/download/v1.2.3/NadaEQ_1.2.3_x64-setup.exe) | `3.07 MB` | Native NSIS Setup Wizard & Uninstaller (installs NadaEQ Studio, bundles WHQL VB-Audio Virtual Cable driver with automatic SetupAPI registration, Start Menu/Desktop shortcuts & safe in-place upgrades) |
+| [`NadaEQ_1.2.3_x64-setup.exe.sha256`](https://github.com/yutthaphon/NadaEQ/releases/download/v1.2.3/NadaEQ_1.2.3_x64-setup.exe.sha256) | — | SHA-256 checksum (`3d45df5bcf3cd1dea0f38ed7ae17c8f5c804ccae160b09435edcaa1cab1353b0`) |
 
 #### Silent Unattended Install & CLI Launch Flags
 ```powershell
 # Silent install / in-place upgrade (Administrator)
-.\NadaEQ_1.2.2_x64-setup.exe /S
+.\NadaEQ_1.2.3_x64-setup.exe /S
 
 # Launch straight to Zero-WebView Tray (0 MB GUI RAM)
 "C:\Program Files\NadaEQ\nada-eq.exe" --minimized
@@ -209,7 +209,7 @@ bun install --frozen-lockfile
 bun run build
 cd ..
 
-# 4. Run Clippy and all 44 Rust workspace unit tests
+# 4. Run Clippy and all 48 Rust workspace unit tests
 cargo clippy --workspace -- -D warnings
 cargo test --workspace
 

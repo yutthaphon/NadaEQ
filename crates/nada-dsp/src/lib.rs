@@ -150,10 +150,31 @@ impl ChannelStripPipeline {
     }
 }
 
+/// Converts Windows `IAudioEndpointVolume` scalar (`0.0 ..= 1.0`) to linear amplitude gain,
+/// matching Windows' perceptual logarithmic dB taper (`~ -10.3 dB` at 50%, `-34.4 dB` at 10%,
+/// exact `0.0` silence at `<= 0.001`, and exact `1.0` bit-identity at `1.0`).
+#[inline]
+pub fn system_scalar_to_linear_gain(scalar: f32) -> f32 {
+    if scalar <= 0.001 {
+        0.0
+    } else if (scalar - 1.0).abs() <= 1e-5 {
+        1.0
+    } else if scalar < 1.0 {
+        scalar.powf(1.72)
+    } else {
+        scalar.min(1.5)
+    }
+}
+
 pub struct DeviceMasterPipeline {
     sample_rate: f32,
     profile: DeviceProfile,
     global_bypass: bool,
+    system_volume: f32,
+    system_muted: bool,
+    apply_system_volume_in_dsp: bool,
+    smoothed_gain: f32,
+    gain_smooth_alpha: f32,
     master_autoeq: AutoEqRealtimeConfig,
     eq: EqStudioProcessor,
     autoeq: RealtimeAutoEq,
@@ -177,16 +198,23 @@ impl DeviceMasterPipeline {
         binaural.update_config(profile.binaural.clone());
         binaural.snap_filters();
         let mut comfort = ComfortSuite::new(sample_rate);
-        comfort.update_config(&profile.comfort, profile.volume);
+        let eff_vol = if profile.muted { 0.0 } else { profile.volume.clamp(0.0, 1.5) };
+        comfort.update_config(&profile.comfort, eff_vol);
         let mut convolution = StereoConvolver::new(sample_rate.round() as u32);
         convolution.update_config(&profile.convolution);
         let mut delay = StereoDelayLine::new(sample_rate, 500.0);
         delay.set_delay_ms(profile.delay_ms);
         delay.snap_delay();
+        let gain_smooth_alpha = 1.0 - (-1.0 / (sample_rate.max(8_000.0) * 0.005)).exp();
         Self {
             sample_rate,
             profile,
             global_bypass: false,
+            system_volume: 1.0,
+            system_muted: false,
+            apply_system_volume_in_dsp: true,
+            smoothed_gain: 1.0,
+            gain_smooth_alpha,
             master_autoeq: AutoEqRealtimeConfig::default(),
             eq,
             autoeq,
@@ -202,10 +230,37 @@ impl DeviceMasterPipeline {
         self.eq.update_profile(profile.active_eq(), self.global_bypass);
         self.fx_rack.update_config(profile.fx_rack.clone());
         self.binaural.update_config(profile.binaural.clone());
-        self.comfort.update_config(&profile.comfort, profile.volume);
+        let effective_vol = if self.system_muted || profile.muted {
+            0.0
+        } else {
+            (self.system_volume * profile.volume).clamp(0.0, 1.5)
+        };
+        self.comfort.update_config(&profile.comfort, effective_vol);
         self.convolution.update_config(&profile.convolution);
         self.delay.set_delay_ms(profile.delay_ms);
         self.profile = profile;
+    }
+
+    pub fn update_system_volume(
+        &mut self,
+        system_volume: f32,
+        system_muted: bool,
+        apply_in_dsp: bool,
+    ) {
+        let clamped_vol = system_volume.clamp(0.0, 1.0);
+        let comfort_changed =
+            (self.system_volume - clamped_vol).abs() > 0.005 || self.system_muted != system_muted;
+        self.system_volume = clamped_vol;
+        self.system_muted = system_muted;
+        self.apply_system_volume_in_dsp = apply_in_dsp;
+        if comfort_changed {
+            let effective_vol = if self.system_muted || self.profile.muted {
+                0.0
+            } else {
+                (self.system_volume * self.profile.volume).clamp(0.0, 1.5)
+            };
+            self.comfort.update_config(&self.profile.comfort, effective_vol);
+        }
     }
 
     pub fn set_global_bypass(&mut self, bypass: bool) {
@@ -237,14 +292,54 @@ impl DeviceMasterPipeline {
     }
 
     pub fn process_interleaved_stereo(&mut self, samples: &mut [f32]) {
-        if self.profile.muted {
-            samples.fill(0.0);
+        let effectively_muted = self.profile.muted
+            || self.system_muted
+            || self.profile.volume <= 0.0005
+            || self.system_volume <= 0.001;
+
+        if effectively_muted {
+            if self.smoothed_gain <= 1e-5 {
+                self.smoothed_gain = 0.0;
+                samples.fill(0.0);
+                return;
+            }
+            for frame in samples.as_chunks_mut::<2>().0 {
+                self.smoothed_gain += (0.0 - self.smoothed_gain) * self.gain_smooth_alpha;
+                if self.smoothed_gain <= 1e-5 {
+                    self.smoothed_gain = 0.0;
+                }
+                frame[0] *= self.smoothed_gain;
+                frame[1] *= self.smoothed_gain;
+            }
             return;
         }
-        // Audiophile Pure Direct Bit-Perfect Bypass: skip all DSP & gain trim!
+
+        let sys_lin = if self.apply_system_volume_in_dsp {
+            system_scalar_to_linear_gain(self.system_volume)
+        } else {
+            1.0
+        };
+
+        // Audiophile Pure Direct Bit-Perfect Bypass: skip all DSP coloration, passing untouched bits
+        // at unity gain while still honoring smooth unmute fade-in and DSP system attenuation if needed.
         if self.profile.bit_perfect_bypass {
+            if (sys_lin - 1.0).abs() <= 1e-5 && (self.smoothed_gain - 1.0).abs() <= 1e-5 {
+                self.smoothed_gain = 1.0;
+                return;
+            }
+            for frame in samples.as_chunks_mut::<2>().0 {
+                let diff = sys_lin - self.smoothed_gain;
+                if diff.abs() <= 1e-5 {
+                    self.smoothed_gain = sys_lin;
+                } else {
+                    self.smoothed_gain += diff * self.gain_smooth_alpha;
+                }
+                frame[0] = (frame[0] * self.smoothed_gain).clamp(-1.0, 1.0);
+                frame[1] = (frame[1] * self.smoothed_gain).clamp(-1.0, 1.0);
+            }
             return;
         }
+
         if !self.global_bypass {
             self.autoeq
                 .process_interleaved_stereo(samples, false, false, 0.0, None);
@@ -256,10 +351,17 @@ impl DeviceMasterPipeline {
         // EQ runs last here so its Brickwall Safety Limiter protects against Bass/Tube/Dynamic Boost clipping!
         self.eq.process_interleaved_stereo(samples);
         self.delay.process_interleaved_stereo(samples);
-        let vol = self.profile.volume.clamp(0.0, 1.5);
+
+        let target_gain = (self.profile.volume.clamp(0.0, 1.5) * sys_lin).clamp(0.0, 1.5);
         for frame in samples.as_chunks_mut::<2>().0 {
-            frame[0] = (frame[0] * vol).clamp(-1.0, 1.0);
-            frame[1] = (frame[1] * vol).clamp(-1.0, 1.0);
+            let diff = target_gain - self.smoothed_gain;
+            if diff.abs() <= 1e-5 {
+                self.smoothed_gain = target_gain;
+            } else {
+                self.smoothed_gain += diff * self.gain_smooth_alpha;
+            }
+            frame[0] = (frame[0] * self.smoothed_gain).clamp(-1.0, 1.0);
+            frame[1] = (frame[1] * self.smoothed_gain).clamp(-1.0, 1.0);
         }
     }
 
@@ -292,6 +394,8 @@ pub struct TelemetrySnapshot {
     pub autoeq_live_gains_db: [f32; AUTOEQ_RT_BAND_COUNT],
     /// Monotonic count of total RGB waveform columns produced (eliminates duplicate/dropped column judder)
     pub wf_seq: u32,
+    pub system_volume: f32,
+    pub system_muted: bool,
 }
 
 impl Default for TelemetrySnapshot {
@@ -313,6 +417,8 @@ impl Default for TelemetrySnapshot {
             rgb_waveform_columns: vec![[0.0; 4]; VIS_WAVEFORM_HISTORY],
             autoeq_live_gains_db: [0.0; AUTOEQ_RT_BAND_COUNT],
             wf_seq: 0,
+            system_volume: 1.0,
+            system_muted: false,
         }
     }
 }
@@ -357,6 +463,12 @@ impl TelemetrySnapshot {
         if self.hearing_warning {
             flags |= 1 << 3;
         }
+        if self.system_muted {
+            flags |= 1 << 4;
+        }
+        flags |= 1 << 5; // HAS_SYS_VOL marker bit
+        let vol_permille = (self.system_volume.clamp(0.0, 1.0) * 1000.0).round() as u32;
+        flags |= (vol_permille & 0xFFFF) << 16;
 
         out.extend_from_slice(&0x4144_414Eu32.to_le_bytes()); // 0..4   "NADA"
         out.extend_from_slice(&flags.to_le_bytes());          // 4..8   flags
@@ -405,6 +517,105 @@ impl TelemetrySnapshot {
             out.extend_from_slice(&duck_db.to_le_bytes());
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_stereo_sine(frames: usize, amp: f32) -> Vec<f32> {
+        let mut buf = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let s = (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / DEFAULT_SAMPLE_RATE).sin()
+                * amp;
+            buf.push(s);
+            buf.push(s);
+        }
+        buf
+    }
+
+    #[test]
+    fn master_pipeline_silences_when_system_volume_zero_or_muted_even_in_bit_perfect() {
+        let mut prof = DeviceProfile::new("dev1", "Test DAC");
+        prof.bit_perfect_bypass = true;
+
+        // 1. System volume = 0.0 ramps to exact 0.0 digital silence even in bit-perfect mode
+        let mut master = DeviceMasterPipeline::new(DEFAULT_SAMPLE_RATE, prof.clone());
+        master.update_system_volume(0.0, false, false);
+        let mut warmup = make_stereo_sine(4096, 0.8);
+        master.process_interleaved_stereo(&mut warmup);
+        let mut after = make_stereo_sine(256, 0.8);
+        master.process_interleaved_stereo(&mut after);
+        assert!(
+            after.iter().all(|&s| s == 0.0),
+            "Expected exact 0.0 silence at system volume 0%"
+        );
+
+        // 2. System mute = true ramps to exact 0.0 digital silence even with global_bypass = true
+        prof.bit_perfect_bypass = false;
+        let mut master_muted = DeviceMasterPipeline::new(DEFAULT_SAMPLE_RATE, prof);
+        master_muted.set_global_bypass(true);
+        master_muted.update_system_volume(0.75, true, false);
+        let mut warmup_m = make_stereo_sine(4096, 0.8);
+        master_muted.process_interleaved_stereo(&mut warmup_m);
+        let mut after_m = make_stereo_sine(256, 0.8);
+        master_muted.process_interleaved_stereo(&mut after_m);
+        assert!(
+            after_m.iter().all(|&s| s == 0.0),
+            "Expected exact 0.0 silence when system is muted"
+        );
+    }
+
+    #[test]
+    fn master_pipeline_avoids_double_attenuation_when_os_handles_volume_and_attenuates_when_dsp_handles_it() {
+        let mut prof = DeviceProfile::new("dev1", "Test DAC");
+        prof.master_eq_a.bypassed = true;
+        prof.master_eq_a.limiter_enabled = false;
+
+        // OS handles volume (apply_in_dsp = false): mid-range 50% passes unity through DSP
+        let mut os_handled = DeviceMasterPipeline::new(DEFAULT_SAMPLE_RATE, prof.clone());
+        os_handled.update_system_volume(0.5, false, false);
+        let mut buf_os = make_stereo_sine(4096, 0.5);
+        os_handled.process_interleaved_stereo(&mut buf_os);
+        let tail_peak_os = buf_os[buf_os.len() - 512..]
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(
+            (tail_peak_os - 0.5).abs() < 0.03,
+            "OS-handled volume should not double-attenuate in DSP, got peak={tail_peak_os}"
+        );
+
+        // DSP handles volume (apply_in_dsp = true): 50% scales by system_scalar_to_linear_gain(0.5)
+        let mut dsp_handled = DeviceMasterPipeline::new(DEFAULT_SAMPLE_RATE, prof);
+        dsp_handled.update_system_volume(0.5, false, true);
+        let mut buf_dsp = make_stereo_sine(4096, 0.5);
+        dsp_handled.process_interleaved_stereo(&mut buf_dsp);
+        let tail_peak_dsp = buf_dsp[buf_dsp.len() - 512..]
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()));
+        let expected = 0.5 * system_scalar_to_linear_gain(0.5);
+        assert!(
+            (tail_peak_dsp - expected).abs() < 0.03,
+            "DSP-handled volume should match tapered gain {expected}, got peak={tail_peak_dsp}"
+        );
+    }
+
+    #[test]
+    fn telemetry_binary_encodes_system_volume_and_mute_in_flags() {
+        let snap = TelemetrySnapshot {
+            system_volume: 0.42,
+            system_muted: true,
+            ..Default::default()
+        };
+        let bin = snap.encode_binary(&[]);
+        let expected_len = 36 + (VIS_FFT_BINS * 3 + VIS_SCOPE_LEN * 2 + VIS_WAVEFORM_HISTORY * 4 + AUTOEQ_RT_BAND_COUNT) * 4;
+        assert_eq!(bin.len(), expected_len);
+        let flags = u32::from_le_bytes(bin[4..8].try_into().unwrap());
+        assert_ne!(flags & (1 << 4), 0, "system_muted bit should be set");
+        assert_ne!(flags & (1 << 5), 0, "has_system_volume marker bit should be set");
+        let vol_permille = (flags >> 16) & 0xFFFF;
+        assert_eq!(vol_permille, 420);
     }
 }
 

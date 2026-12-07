@@ -5,6 +5,7 @@ pub mod loopback_capture;
 pub mod policy_config;
 pub mod resampler_mixer;
 pub mod session_manager;
+pub mod system_volume;
 pub mod watchdog;
 
 use device_router::{
@@ -21,6 +22,10 @@ use nada_core::{
 use nada_dsp::{DeviceMasterPipeline, RealtimeAnalyzer, TelemetrySnapshot, UnmaskingBus};
 use parking_lot::{Mutex, RwLock};
 use session_manager::{FastMeterPoller, SessionScanner};
+use system_volume::{
+    RenderVolTarget, SharedSystemVolume, SyncRoutingInfo, SystemVolumePoller,
+    copy_endpoint_volume_current_thread, copy_endpoint_volume_mta, read_endpoint_volume_mta,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -88,6 +93,7 @@ struct RtAudioState {
     engine_mode: EngineMode,
     global_bypass: bool,
     primary_device_id: Option<String>,
+    mirror_device_ids: Vec<String>,
     effective_preview_profile: DeviceProfile,
     effective_master_autoeq: AutoEqRealtimeConfig,
     passive_capture: Option<CaptureStreamWorker>,
@@ -103,6 +109,7 @@ impl Default for RtAudioState {
             engine_mode: EngineMode::PassiveMonitor,
             global_bypass: false,
             primary_device_id: None,
+            mirror_device_ids: Vec::new(),
             effective_preview_profile: DeviceProfile::new("preview", "Preview"),
             effective_master_autoeq: AutoEqRealtimeConfig::default(),
             passive_capture: None,
@@ -133,10 +140,12 @@ pub struct AudioEngine {
     stop_flag: Arc<AtomicBool>,
     watchdog: Arc<Mutex<SafeExitWatchdog>>,
     mic_worker: Arc<Mutex<Option<MicStudioWorker>>>,
+    shared_sys_vol: Arc<SharedSystemVolume>,
     rt_state: Arc<Mutex<RtAudioState>>,
     discovery_thread: Mutex<Option<JoinHandle<()>>>,
     rt_pump_thread: Mutex<Option<JoinHandle<()>>>,
     meter_thread: Mutex<Option<JoinHandle<()>>>,
+    sys_vol_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl AudioEngine {
@@ -144,6 +153,10 @@ impl AudioEngine {
         // Recover any orphaned virtual-sink state from a prior crash or power cut on an isolated
         // MTA worker thread so the Tauri GUI main thread stays clean STA for `OleInitialize`!
         let _ = thread::spawn(SafeExitWatchdog::recover_orphaned_state_on_startup).join();
+
+        let (init_sys_vol, init_sys_muted) = read_endpoint_volume_mta(None).unwrap_or((1.0, false));
+        let shared_sys_vol = Arc::new(SharedSystemVolume::new());
+        shared_sys_vol.store_observed(init_sys_vol, init_sys_muted);
 
         let global_bypass = Arc::new(AtomicBool::new(initial_config.global_bypass));
         let visualizer_active = Arc::new(AtomicBool::new(true));
@@ -168,6 +181,8 @@ impl AudioEngine {
             test_signal_active: false,
             foreground_exe: None,
             active_autoswitch_rule: None,
+            system_volume: init_sys_vol,
+            system_muted: init_sys_muted,
             status_message: "Starting NadaEQ Audio Engine...".to_string(),
         };
 
@@ -195,10 +210,12 @@ impl AudioEngine {
             stop_flag,
             watchdog: Arc::new(Mutex::new(SafeExitWatchdog::new())),
             mic_worker: Arc::new(Mutex::new(Some(MicStudioWorker::spawn(mic_cfg)))),
+            shared_sys_vol,
             rt_state: Arc::new(Mutex::new(initial_rt)),
             discovery_thread: Mutex::new(None),
             rt_pump_thread: Mutex::new(None),
             meter_thread: Mutex::new(None),
+            sys_vol_thread: Mutex::new(None),
         });
 
         let eng_disc = Arc::clone(&engine);
@@ -217,6 +234,12 @@ impl AudioEngine {
         *engine.meter_thread.lock() = thread::Builder::new()
             .name("nada-meter-60hz".into())
             .spawn(move || eng_meter.meter_60hz_loop())
+            .ok();
+
+        let eng_sys_vol = Arc::clone(&engine);
+        *engine.sys_vol_thread.lock() = thread::Builder::new()
+            .name("nada-sys-vol".into())
+            .spawn(move || eng_sys_vol.sys_vol_loop())
             .ok();
 
         engine
@@ -275,11 +298,62 @@ impl AudioEngine {
         })
     }
 
+    fn wake_sys_vol_thread(&self) {
+        if let Some(ref handle) = *self.sys_vol_thread.lock() {
+            handle.thread().unpark();
+        }
+    }
+
+    /// Set Master System Volume (`0.0 ..= 1.0`) from UI and mirror to Windows System & physical endpoints.
+    pub fn set_system_volume(&self, volume: f32) -> EngineSnapshot {
+        self.shared_sys_vol.request_user_volume(volume);
+        let cur_vol = self.shared_sys_vol.volume();
+        let cur_muted = self.shared_sys_vol.is_muted();
+        {
+            let mut snap = self.snapshot.write();
+            snap.system_volume = cur_vol;
+            snap.system_muted = cur_muted;
+        }
+        self.snapshot_seq.fetch_add(1, Ordering::Relaxed);
+        self.wake_sys_vol_thread();
+        self.snapshot()
+    }
+
+    /// Set Master System Mute from UI and mirror to Windows System & physical endpoints.
+    pub fn set_system_mute(&self, muted: bool) -> EngineSnapshot {
+        self.shared_sys_vol.request_user_mute(muted);
+        let cur_vol = self.shared_sys_vol.volume();
+        let cur_muted = self.shared_sys_vol.is_muted();
+        {
+            let mut snap = self.snapshot.write();
+            snap.system_volume = cur_vol;
+            snap.system_muted = cur_muted;
+        }
+        self.snapshot_seq.fetch_add(1, Ordering::Relaxed);
+        self.wake_sys_vol_thread();
+        self.snapshot()
+    }
+
     /// Encode latest real-time visualizer frame directly to raw Little-Endian binary bytes (zero JSON).
     pub fn encode_visualizer_binary(&self) -> Vec<u8> {
-        let snap = self.telemetry.read();
-        let meters = self.app_meters.read();
-        snap.encode_binary_slim(&meters, self.rta_active.load(Ordering::Relaxed))
+        let mut bin = {
+            let snap = self.telemetry.read();
+            let meters = self.app_meters.read();
+            snap.encode_binary_slim(&meters, self.rta_active.load(Ordering::Relaxed))
+        };
+        if bin.len() >= 8 {
+            let mut flags = u32::from_le_bytes(bin[4..8].try_into().unwrap_or([0; 4]));
+            flags &= !((1 << 4) | (0xFFFF << 16));
+            if self.shared_sys_vol.is_muted() {
+                flags |= 1 << 4;
+            }
+            flags |= 1 << 5;
+            let vol_permille =
+                (self.shared_sys_vol.volume().clamp(0.0, 1.0) * 1000.0).round() as u32;
+            flags |= (vol_permille & 0xFFFF) << 16;
+            bin[4..8].copy_from_slice(&flags.to_le_bytes());
+        }
+        bin
     }
 
     /// Mutate global config, persist atomically, and push DSP updates immediately to RT workers.
@@ -349,6 +423,12 @@ impl AudioEngine {
             // Arm crash watchdog first!
             self.watchdog.lock().arm(&sink, &fallback_physical)?;
 
+            // Seamlessly copy current physical endpoint volume/mute onto Virtual Sink before switching default
+            if let Some((vol, muted)) = copy_endpoint_volume_mta(&fallback_physical, &sink) {
+                self.shared_sys_vol.store_observed(vol, muted);
+            }
+            self.shared_sys_vol.bump_rebind_epoch();
+
             if let Err(e) = policy_config::set_system_default_endpoint(&sink) {
                 self.watchdog.lock().disarm_and_restore();
                 return Err(format!("Failed activating virtual sink: {e}"));
@@ -363,7 +443,18 @@ impl AudioEngine {
                     .map(|d| d.friendly_name.clone());
                 cfg.device_priority.retain(|id| id != &sink);
             });
+            self.wake_sys_vol_thread();
             return Ok(updated);
+        }
+
+        // Preserve latest Virtual Sink volume/mute onto primary physical device before restoring default
+        {
+            let sink_opt = self.config.read().virtual_sink_id.clone();
+            let prim_opt = self.rt_state.lock().primary_device_id.clone();
+            if let (Some(sink), Some(phys)) = (sink_opt, prim_opt) {
+                let _ = copy_endpoint_volume_mta(&sink, &phys);
+            }
+            self.shared_sys_vol.bump_rebind_epoch();
         }
 
         // Switching back to PassiveMonitor -> safely disarm watchdog & restore physical default
@@ -374,6 +465,7 @@ impl AudioEngine {
                 cfg.virtual_sink_id = Some(sink);
             }
         });
+        self.wake_sys_vol_thread();
         Ok(updated)
     }
 
@@ -411,6 +503,10 @@ impl AudioEngine {
     /// Cleanly stop all background threads and guarantee restoring physical default Windows audio.
     pub fn shutdown_and_restore_default(&self) {
         self.stop_flag.store(true, Ordering::Relaxed);
+        self.wake_sys_vol_thread();
+        if let Some(handle) = self.sys_vol_thread.lock().take() {
+            let _ = handle.join();
+        }
         if let Some(handle) = self.rt_pump_thread.lock().take() {
             let _ = handle.join();
         }
@@ -419,6 +515,16 @@ impl AudioEngine {
         }
         if let Some(handle) = self.discovery_thread.lock().take() {
             let _ = handle.join();
+        }
+        // Preserve latest Virtual Sink volume/mute onto primary physical device before restoring default
+        {
+            let cfg = self.config.read();
+            let prim_opt = self.rt_state.lock().primary_device_id.clone();
+            if cfg.engine_mode == EngineMode::ActiveVirtualSink
+                && let (Some(sink), Some(phys)) = (&cfg.virtual_sink_id, &prim_opt)
+            {
+                let _ = copy_endpoint_volume_mta(sink, phys);
+            }
         }
         // Drop any remaining stream workers outside locks
         {
@@ -665,6 +771,7 @@ impl AudioEngine {
                         rt.engine_mode = EngineMode::PassiveMonitor;
                         rt.global_bypass = cfg_snap.global_bypass;
                         rt.primary_device_id = primary_decision.primary_device_id.clone();
+                        rt.mirror_device_ids = primary_decision.mirror_device_ids.clone();
                         rt.effective_preview_profile = eff_preview_prof;
                         rt.effective_master_autoeq = eff_preview_autoeq;
                         rt.app_routing = new_app_routing;
@@ -702,12 +809,24 @@ impl AudioEngine {
                                 .iter()
                                 .find(|d| d.is_system_default)
                                 .map(|d| d.device_id.as_str());
-                            if cur_default != Some(sink_id.as_str())
-                                && policy_config::set_system_default_endpoint(sink_id).is_ok()
-                            {
-                                self.device_dirty.store(true, Ordering::Relaxed);
-                                // Give playing apps (~100ms) to migrate streams to Virtual Sink before tapping
-                                thread::sleep(Duration::from_millis(100));
+                            if cur_default != Some(sink_id.as_str()) {
+                                // Inherit current physical volume/mute onto Virtual Sink before switching default
+                                let src_phys = cur_default
+                                    .filter(|id| !is_forbidden_output_device(id, Some(sink_id), None))
+                                    .or(primary_decision.primary_device_id.as_deref());
+                                if let Some(phys_id) = src_phys
+                                    && let Some((vol, muted)) =
+                                        copy_endpoint_volume_current_thread(phys_id, sink_id)
+                                {
+                                    self.shared_sys_vol.store_observed(vol, muted);
+                                }
+                                self.shared_sys_vol.bump_rebind_epoch();
+
+                                if policy_config::set_system_default_endpoint(sink_id).is_ok() {
+                                    self.device_dirty.store(true, Ordering::Relaxed);
+                                    // Give playing apps (~100ms) to migrate streams to Virtual Sink before tapping
+                                    thread::sleep(Duration::from_millis(100));
+                                }
                             }
                         }
                     }
@@ -809,6 +928,7 @@ impl AudioEngine {
                                     Arc::clone(&self.global_bypass),
                                     Arc::new(Mutex::new(eff_autoeq)),
                                     cfg_snap.resampler_quality,
+                                    Arc::clone(&self.shared_sys_vol),
                                 ),
                             ));
                         } else {
@@ -817,11 +937,13 @@ impl AudioEngine {
                     }
 
                     // Tiny lock commit into rt_state
+                    let spawned_any_render = !newly_spawned_renders.is_empty();
                     {
                         let mut rt = self.rt_state.lock();
                         rt.engine_mode = EngineMode::ActiveVirtualSink;
                         rt.global_bypass = cfg_snap.global_bypass;
                         rt.primary_device_id = primary_decision.primary_device_id.clone();
+                        rt.mirror_device_ids = primary_decision.mirror_device_ids.clone();
                         rt.effective_preview_profile = eff_preview_prof;
                         rt.effective_master_autoeq = eff_preview_autoeq;
                         rt.app_routing = new_app_routing;
@@ -880,6 +1002,9 @@ impl AudioEngine {
                                 drop_renders.push(old);
                             }
                         }
+                    }
+                    if spawned_any_render {
+                        self.wake_sys_vol_thread();
                     }
                 }
             }
@@ -970,6 +1095,8 @@ impl AudioEngine {
                 test_signal_active: test_sig,
                 foreground_exe: last_foreground_exe.clone(),
                 active_autoswitch_rule: active_autoswitch_label,
+                system_volume: self.shared_sys_vol.volume(),
+                system_muted: self.shared_sys_vol.is_muted(),
                 status_message,
             };
             let changed = {
@@ -1036,6 +1163,10 @@ impl AudioEngine {
             }
 
             let mut pushed_audio = false;
+            let (sys_vol, sys_muted) = (
+                self.shared_sys_vol.volume(),
+                self.shared_sys_vol.is_muted(),
+            );
 
             if self.test_signal_enabled.load(Ordering::Relaxed) {
                 let synth_frames = ((dt_sec * INTERNAL_SAMPLE_RATE as f32).round() as usize)
@@ -1066,6 +1197,7 @@ impl AudioEngine {
                 };
                 passive_preview_dsp.update_profile(prof);
                 passive_preview_dsp.set_global_bypass(bypass);
+                passive_preview_dsp.update_system_volume(sys_vol, sys_muted, true);
                 passive_preview_dsp.update_master_autoeq(aeq.clone());
                 passive_preview_dsp.process_interleaved_stereo(&mut post_buf[..sample_count]);
                 analyzer.ingest_stereo_samples(
@@ -1106,6 +1238,7 @@ impl AudioEngine {
                         if total_avail > 0 {
                             passive_preview_dsp.update_profile(prof);
                             passive_preview_dsp.set_global_bypass(bypass);
+                            passive_preview_dsp.update_system_volume(sys_vol, sys_muted, true);
                             passive_preview_dsp.update_master_autoeq(aeq.clone());
                             passive_preview_dsp
                                 .process_interleaved_stereo(&mut post_buf[..total_avail]);
@@ -1229,6 +1362,7 @@ impl AudioEngine {
                                 // visibly reflect Master EQ, ViPER FX, and Spatial 7.1 in real time!
                                 passive_preview_dsp.update_profile(prof);
                                 passive_preview_dsp.set_global_bypass(bypass);
+                                passive_preview_dsp.update_system_volume(sys_vol, sys_muted, true);
                                 passive_preview_dsp.update_master_autoeq(aeq);
                                 passive_preview_dsp
                                     .process_interleaved_stereo(&mut post_buf[..max_avail]);
@@ -1270,7 +1404,10 @@ impl AudioEngine {
                 && now.duration_since(last_vis_publish) >= Duration::from_millis(12)
             {
                 analyzer.refresh_spectrum_and_scope();
-                *self.telemetry.write() = analyzer.snapshot().clone();
+                let mut tel = analyzer.snapshot().clone();
+                tel.system_volume = sys_vol;
+                tel.system_muted = sys_muted;
+                *self.telemetry.write() = tel;
                 last_vis_publish = now;
             }
 
@@ -1312,6 +1449,54 @@ impl AudioEngine {
             }
         }
     }
+
+    /// Dedicated MTA System Volume & Mute Synchronizer (`nada-sys-vol`):
+    /// Always runs (even when UI is destroyed in Zero-WebView Tray mode) at 50 Hz (<5 us/tick)
+    /// and wakes instantaneously via `unpark()` on UI Master volume/mute changes.
+    fn sys_vol_loop(self: Arc<Self>) {
+        let _ = wasapi::initialize_mta();
+        let mut poller = SystemVolumePoller::new();
+
+        while !self.stop_flag.load(Ordering::Relaxed) {
+            let routing = {
+                let (mode, sink_id) = {
+                    let cfg = self.config.read();
+                    (cfg.engine_mode, cfg.virtual_sink_id.clone())
+                };
+                let rt = self.rt_state.lock();
+                let render_targets = rt
+                    .render_workers
+                    .iter()
+                    .map(|(id, w)| RenderVolTarget {
+                        device_id: id.clone(),
+                        exclusive_active: w.is_exclusive_active(),
+                        apply_sys_vol_in_dsp: Arc::clone(&w.apply_sys_vol_in_dsp),
+                        endpoint_self_muted: Arc::clone(&w.endpoint_self_muted),
+                    })
+                    .collect();
+                SyncRoutingInfo {
+                    mode,
+                    sink_id,
+                    primary_id: rt.primary_device_id.clone(),
+                    mirror_ids: rt.mirror_device_ids.clone(),
+                    render_targets,
+                }
+            };
+
+            if poller.poll_tick(&self.shared_sys_vol, &routing) {
+                let vol = self.shared_sys_vol.volume();
+                let muted = self.shared_sys_vol.is_muted();
+                {
+                    let mut snap = self.snapshot.write();
+                    snap.system_volume = vol;
+                    snap.system_muted = muted;
+                }
+                self.snapshot_seq.fetch_add(1, Ordering::Relaxed);
+            }
+
+            thread::park_timeout(Duration::from_millis(20));
+        }
+    }
 }
 
 /// Compare structural `EngineSnapshot` fields while ignoring minor float jitter on `peak_level`
@@ -1326,6 +1511,8 @@ fn snapshot_meaningfully_changed(a: &EngineSnapshot, b: &EngineSnapshot) -> bool
         || a.test_signal_active != b.test_signal_active
         || a.foreground_exe != b.foreground_exe
         || a.active_autoswitch_rule != b.active_autoswitch_rule
+        || (a.system_volume - b.system_volume).abs() > 0.004
+        || a.system_muted != b.system_muted
         || a.status_message != b.status_message
         || (a.mic_vad_probability - b.mic_vad_probability).abs() > 0.04
         || a.devices != b.devices

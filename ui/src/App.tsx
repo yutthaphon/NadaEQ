@@ -34,6 +34,8 @@ import {
   setEngineMode,
   setGlobalBypass,
   setRtaActive,
+  setSystemMasterMute,
+  setSystemMasterVolume,
   setTestSignal,
   setVisualizerActive,
   updateAppRule,
@@ -107,6 +109,11 @@ export const App: React.FC = () => {
         setConfig(cfg);
         setSnapshot(snap);
         setPresets(fac);
+        setVisHud((prev) => ({
+          ...prev,
+          systemVolume: snap.system_volume ?? prev.systemVolume,
+          systemMuted: snap.system_muted ?? prev.systemMuted,
+        }));
         if (
           initTab === 'studio' ||
           initTab === 'fx' ||
@@ -215,20 +222,29 @@ export const App: React.FC = () => {
                 if (frame.peakL > 0.0004 || frame.peakR > 0.0004) {
                   lastSignalMs = tNow;
                 }
-                if (tNow - lastHudMs >= 120) {
+                const nextHud = extractHudMetrics(frame);
+                const hudDue = tNow - lastHudMs >= 120;
+                if (hudDue) {
                   lastHudMs = tNow;
-                  const nextHud = extractHudMetrics(frame);
-                  setVisHud((prev) =>
+                }
+                setVisHud((prev) => {
+                  const volChanged =
+                    Math.abs(nextHud.systemVolume - prev.systemVolume) >= 0.005 ||
+                    nextHud.systemMuted !== prev.systemMuted;
+                  if (!hudDue && !volChanged) return prev;
+                  if (
+                    !volChanged &&
                     Math.abs(nextHud.lufs - prev.lufs) < 0.1 &&
                     Math.abs(nextHud.peakDb - prev.peakDb) < 0.2 &&
                     Math.abs(nextHud.dosePct - prev.dosePct) < 0.1 &&
                     nextHud.clipping === prev.clipping &&
                     nextHud.hearingWarning === prev.hearingWarning &&
                     nextHud.silenceFreeze === prev.silenceFreeze
-                      ? prev
-                      : nextHud,
-                  );
-                }
+                  ) {
+                    return prev;
+                  }
+                  return nextHud;
+                });
               }
             })
             .catch(() => {})
@@ -399,6 +415,31 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSetMasterVolume = async (vol: number) => {
+    const clamped = Math.max(0, Math.min(1, vol));
+    setVisHud((h) => ({
+      ...h,
+      systemVolume: clamped,
+      systemMuted: clamped > 0.001 && h.systemMuted ? false : h.systemMuted,
+    }));
+    try {
+      const snap = await setSystemMasterVolume(clamped);
+      setSnapshot(snap);
+    } catch (e) {
+      showError(e);
+    }
+  };
+
+  const handleSetMasterMute = async (muted: boolean) => {
+    setVisHud((h) => ({ ...h, systemMuted: muted }));
+    try {
+      const snap = await setSystemMasterMute(muted);
+      setSnapshot(snap);
+    } catch (e) {
+      showError(e);
+    }
+  };
+
   if (!config || !snapshot) {
     return (
       <div
@@ -429,6 +470,8 @@ export const App: React.FC = () => {
         onChangeMode={handleChangeMode}
         onInstallDriver={handleInstallDriver}
         onResetDose={handleResetDose}
+        onSetMasterVolume={handleSetMasterVolume}
+        onSetMasterMute={handleSetMasterMute}
         onMinimizeToTray={() => {
           minimizeToTray().catch(showError);
         }}
@@ -605,6 +648,10 @@ export const App: React.FC = () => {
               onUpdateAppRule={handleUpdateAppRule}
               onUpdateMasterAutoeq={handleUpdateMasterAutoeq}
               onCommitLearnedRef={handleCommitLearnedRef}
+              systemVolume={visHud.systemVolume}
+              systemMuted={visHud.systemMuted}
+              onSetMasterVolume={handleSetMasterVolume}
+              onSetMasterMute={handleSetMasterMute}
               frameRef={latestFrameRef}
             />
           )}

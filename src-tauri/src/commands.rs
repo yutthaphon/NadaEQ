@@ -62,6 +62,16 @@ pub fn set_global_bypass(state: State<'_, AppState>, bypass: bool) -> GlobalConf
 }
 
 #[tauri::command]
+pub fn set_system_master_volume(state: State<'_, AppState>, volume: f32) -> EngineSnapshot {
+    state.engine.set_system_volume(volume)
+}
+
+#[tauri::command]
+pub fn set_system_master_mute(state: State<'_, AppState>, muted: bool) -> EngineSnapshot {
+    state.engine.set_system_mute(muted)
+}
+
+#[tauri::command]
 pub fn set_device_priority(
     state: State<'_, AppState>,
     priority_ids: Vec<String>,

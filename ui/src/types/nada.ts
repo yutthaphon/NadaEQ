@@ -312,6 +312,8 @@ export interface EngineSnapshot {
   test_signal_active: boolean;
   foreground_exe?: string | null;
   active_autoswitch_rule?: string | null;
+  system_volume?: number;
+  system_muted?: boolean;
   status_message: string;
 }
 
@@ -330,6 +332,8 @@ export interface DecodedVisFrame {
   clipping: boolean;
   silenceFreeze: boolean;
   hearingWarning: boolean;
+  systemMuted: boolean;
+  systemVolume: number;
   wfSeq: number;
   peakL: number;
   peakR: number;
@@ -380,11 +384,17 @@ export function decodeBinaryVisFrame(buffer: ArrayBuffer): DecodedVisFrame | nul
   const autoeqLiveGainsDb = take(autoeqBands);
   const appMeters = take(appCount * 4);
 
+  const hasSysVol = (flags & 32) !== 0;
+  const systemMuted = (flags & 16) !== 0;
+  const systemVolume = hasSysVol ? ((flags >>> 16) & 0xffff) / 1000 : 1.0;
+
   return {
     active: (flags & 1) !== 0,
     clipping: (flags & 2) !== 0,
     silenceFreeze: (flags & 4) !== 0,
     hearingWarning: (flags & 8) !== 0,
+    systemMuted,
+    systemVolume,
     wfSeq,
     peakL,
     peakR,

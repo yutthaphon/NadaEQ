@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, FileAudio, Headphones, Orbit, Power, Radio } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FileAudio, Headphones, Orbit, Power, Radio } from 'lucide-react';
 import { inspectHrtfFile } from '../ipc/bridge';
 import { RotaryKnob } from './RotaryKnob';
 import {
@@ -42,8 +42,8 @@ const HRTF_PROFILES: { id: HrtfProfile; label: string; desc: string }[] = [
   },
   {
     id: 'custom_sofa',
-    label: 'Custom .sofa / HRIR',
-    desc: 'Load personalized AES69 .sofa or HeSuVi multi-channel .wav HRIR',
+    label: 'Custom .wav / .sofa HRIR',
+    desc: 'Load HeSuVi / KEMAR .wav HRIR or Uncompressed .sofa',
   },
 ];
 
@@ -68,20 +68,22 @@ export const SpatialStudioPanel: React.FC<Props> = ({
   const [sofaStatus, setSofaStatus] = useState<string>('');
   const [sofaError, setSofaError] = useState<string>('');
 
-  const primaryDevId =
-    selectedDeviceId ||
+  const defaultPrimaryId =
     snapshot.active_primary_device_id ||
     snapshot.devices.find((d) => !d.is_designated_sink)?.device_id ||
     Object.keys(config.devices)[0] ||
     '';
 
-  const activeDeviceProfile: DeviceProfile | null =
-    config.devices[primaryDevId] ?? Object.values(config.devices)[0] ?? null;
+  const resolvedDevId = selectedDeviceId || defaultPrimaryId;
+  const activeDeviceProfile: DeviceProfile | null = resolvedDevId
+    ? config.devices[resolvedDevId] ?? null
+    : null;
+  const targetMissing = resolvedDevId !== '' && activeDeviceProfile === null;
 
   const binaural: BinauralConfig = activeDeviceProfile?.binaural ?? DEFAULT_BINAURAL;
 
   const patchBinaural = (patch: Partial<BinauralConfig>) => {
-    if (!activeDeviceProfile) return;
+    if (!activeDeviceProfile || targetMissing) return;
     onUpdateDeviceProfile({
       ...activeDeviceProfile,
       binaural: { ...binaural, ...patch },
@@ -89,9 +91,12 @@ export const SpatialStudioPanel: React.FC<Props> = ({
   };
 
   const handleVerifySofa = async () => {
-    const path = (binaural.sofa_file_path ?? '').trim();
+    if (!activeDeviceProfile || targetMissing) return;
+    const pinnedProfile = activeDeviceProfile;
+    const pinnedBinaural = binaural;
+    const path = (pinnedBinaural.sofa_file_path ?? '').trim();
     if (!path) {
-      setSofaError('กรุณาระบุเส้นทางไฟล์ .sofa หรือ .wav HRIR');
+      setSofaError('กรุณาระบุเส้นทางไฟล์ HeSuVi / KEMAR .wav HRIR หรือ Uncompressed .sofa');
       setSofaStatus('');
       return;
     }
@@ -99,26 +104,65 @@ export const SpatialStudioPanel: React.FC<Props> = ({
     try {
       const desc = await inspectHrtfFile(path);
       setSofaStatus(desc);
-      patchBinaural({ enabled: true, profile: 'custom_sofa', sofa_file_path: path });
+      onUpdateDeviceProfile({
+        ...pinnedProfile,
+        binaural: {
+          ...pinnedBinaural,
+          enabled: true,
+          profile: 'custom_sofa',
+          sofa_file_path: path,
+        },
+      });
     } catch (e) {
       setSofaError(String(e));
       setSofaStatus('');
     }
   };
 
-  const off = !binaural.enabled;
+  const off = !binaural.enabled || targetMissing;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {/* Spatial Header & Profile Bar */}
       <section className="rack-panel">
+        {targetMissing && (
+          <div
+            role="alert"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              marginBottom: 10,
+              padding: '8px 12px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'rgba(245, 158, 11, 0.12)',
+              border: '1px solid rgba(245, 158, 11, 0.45)',
+              color: '#fde68a',
+              fontSize: 12,
+            }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <AlertTriangle size={14} style={{ color: '#fbbf24' }} />
+              อุปกรณ์ที่เลือกไว้ไม่พบในระบบแล้ว (หยุดการแก้ไขเพื่อป้องกันการเขียนทับอุปกรณ์อื่น)
+            </span>
+            {defaultPrimaryId && (
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={() => onSelectDevice(defaultPrimaryId)}
+              >
+                Switch to Primary
+              </button>
+            )}
+          </div>
+        )}
         <div className="panel-header" style={{ flexWrap: 'wrap' }}>
           <div className="panel-title-group">
             <Orbit size={16} style={{ color: 'var(--sig-autoeq)' }} />
             <div>
-              <h2 className="panel-title">HRTF Virtual 7.1 Binaural Surround &amp; .sofa Spatial Studio</h2>
+              <h2 className="panel-title">HRTF Virtual 7.1 Binaural Surround &amp; HRIR Spatial Studio</h2>
               <div className="panel-subtitle">
-                จำลองเวทีเสียงรอบทิศทาง 7.1 รอบศีรษะด้วย Woodworth ITD/ILD + Pinna Cues และรองรับไฟล์มาตรฐาน AES69 .sofa / HeSuVi HRIR
+                จำลองเวทีเสียงรอบทิศทาง 7.1 รอบศีรษะด้วย Woodworth ITD/ILD + Pinna Cues และรองรับไฟล์ HeSuVi / KEMAR .wav HRIR หรือ Uncompressed .sofa
               </div>
             </div>
           </div>
@@ -126,7 +170,8 @@ export const SpatialStudioPanel: React.FC<Props> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <select
               className="studio-select"
-              value={activeDeviceProfile?.device_id ?? ''}
+              aria-label="Target Output Device for HRTF"
+              value={resolvedDevId}
               onChange={(e) => onSelectDevice(e.target.value)}
             >
               {snapshot.devices
@@ -141,6 +186,7 @@ export const SpatialStudioPanel: React.FC<Props> = ({
             <button
               className={`btn btn-sm ${binaural.virtual_71_enabled ? 'btn-primary' : ''}`}
               disabled={off}
+              aria-pressed={binaural.virtual_71_enabled}
               onClick={() => patchBinaural({ virtual_71_enabled: !binaural.virtual_71_enabled })}
             >
               <Radio size={12} /> {binaural.virtual_71_enabled ? 'Virtual 7.1 ON' : 'Stereo Binaural'}
@@ -148,6 +194,8 @@ export const SpatialStudioPanel: React.FC<Props> = ({
 
             <button
               className={`btn ${binaural.enabled ? 'btn-safe active' : 'btn-primary'}`}
+              disabled={targetMissing}
+              aria-pressed={binaural.enabled}
               onClick={() => patchBinaural({ enabled: !binaural.enabled })}
             >
               <Power size={13} /> {binaural.enabled ? 'HRTF ACTIVE' : 'HRTF OFF'}
@@ -337,35 +385,37 @@ export const SpatialStudioPanel: React.FC<Props> = ({
             <div className="panel-header">
               <div className="panel-title-group">
                 <FileAudio size={15} style={{ color: 'var(--sig-accent)' }} />
-                <h3 className="panel-title">Personalized .sofa (AES69) &amp; HeSuVi .wav HRIR Loader</h3>
+                <h3 className="panel-title">HeSuVi / KEMAR .wav HRIR &amp; Uncompressed .sofa Loader</h3>
               </div>
             </div>
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <input
+                aria-label="HRIR WAV or Uncompressed SOFA file path"
                 className="studio-input mono"
                 style={{ flex: 1 }}
-                placeholder="C:\Path\To\KEMAR_HRTF.sofa หรือ HeSuVi_71.wav"
+                disabled={targetMissing}
+                placeholder="C:\Path\To\HeSuVi_71.wav หรือ Uncompressed_KEMAR.sofa"
                 value={binaural.sofa_file_path ?? ''}
                 onChange={(e) => patchBinaural({ sofa_file_path: e.target.value || null })}
               />
-              <button className="btn btn-primary" onClick={handleVerifySofa}>
+              <button className="btn btn-primary" disabled={targetMissing} onClick={handleVerifySofa}>
                 <CheckCircle2 size={13} /> Load &amp; Verify
               </button>
             </div>
 
             {sofaStatus && (
-              <div className="pill-badge safe mono" style={{ marginTop: 8 }}>
+              <div className="pill-badge safe mono" role="status" style={{ marginTop: 8 }}>
                 {sofaStatus}
               </div>
             )}
             {sofaError && (
-              <div className="pill-badge clip mono" style={{ marginTop: 8 }}>
+              <div className="pill-badge clip mono" role="alert" style={{ marginTop: 8 }}>
                 {sofaError}
               </div>
             )}
             <div className="panel-subtitle" style={{ marginTop: 6 }}>
-              รองรับไฟล์มาตรฐาน AES69 `.sofa` (SOFA HRTF) และไฟล์ `.wav` HRIR (2-ch / 7.1 HeSuVi 14-ch) โดยจะ Resample เข้า Partitioned FFT Convolver อัตโนมัติ
+              รองรับ HeSuVi / KEMAR .wav HRIR (2-ch / 7-ch / 14-ch) หรือ Uncompressed .sofa (ไฟล์ .sofa ที่บีบอัดด้วย HDF5 zlib/deflate จะไม่ถูกจำลองหลอกและจะแจ้งให้ใช้ไฟล์ .wav HRIR แทน)
             </div>
           </section>
         </div>

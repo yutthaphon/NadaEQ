@@ -12,30 +12,37 @@ pub const CONV_PARTITION_SIZE: usize = 256;
 const CONV_FFT_SIZE: usize = CONV_PARTITION_SIZE * 2; // 512-pt Overlap-Save
 const CONV_BINS: usize = CONV_FFT_SIZE / 2 + 1; // 257 complex bins
 const MAX_IR_SECONDS: usize = 4;
+pub const MAX_AUDIO_ASSET_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB hard safety limit
 
 #[derive(Debug, Error)]
 pub enum ConvolutionError {
     #[error("WAV load error: {0}")]
     Wav(#[from] hound::Error),
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Impulse response file exceeds 32 MiB safety limit")]
+    FileTooLarge,
     #[error("Empty or unsupported Impulse Response")]
     EmptyIr,
+    #[error("Impulse Response contains NaN or infinite samples")]
+    NonFiniteIr,
     #[error("Resampling IR failed: {0}")]
     Resample(String),
 }
 
-/// Pre-computed frequency-domain stereo IR partitions (built off the audio thread).
+/// Pre-computed frequency-domain stereo IR partitions (built off the audio thread and shared via `Arc`).
 #[derive(Clone)]
 pub struct LoadedImpulse {
     pub name: String,
-    pub partitions_l: Vec<Vec<Complex<f32>>>,
-    pub partitions_r: Vec<Vec<Complex<f32>>>,
+    pub partitions_l: Arc<[Vec<Complex<f32>>]>,
+    pub partitions_r: Arc<[Vec<Complex<f32>>]>,
 }
 
 /// Single-channel zero-allocation Uniformly Partitioned Overlap-Save FFT Convolver.
 struct MonoPartitionConvolver {
     fft_fwd: Arc<dyn RealToComplex<f32>>,
     fft_inv: Arc<dyn ComplexToReal<f32>>,
-    partitions: Vec<Vec<Complex<f32>>>,
+    partitions: Arc<[Vec<Complex<f32>>]>,
     /// Frequency-Domain Delay Line (ring of past input spectra)
     fdl: Vec<Vec<Complex<f32>>>,
     fdl_pos: usize,
@@ -55,10 +62,12 @@ impl MonoPartitionConvolver {
     fn new(
         fft_fwd: Arc<dyn RealToComplex<f32>>,
         fft_inv: Arc<dyn ComplexToReal<f32>>,
-        partitions: Vec<Vec<Complex<f32>>>,
+        partitions: Arc<[Vec<Complex<f32>>]>,
     ) -> Self {
         let num_p = partitions.len().max(1);
-        let fdl = (0..num_p).map(|_| vec![Complex::new(0.0, 0.0); CONV_BINS]).collect();
+        let fdl = (0..num_p)
+            .map(|_| vec![Complex::new(0.0, 0.0); CONV_BINS])
+            .collect();
         let scratch_fwd = fft_fwd.make_scratch_vec();
         let scratch_inv = fft_inv.make_scratch_vec();
 
@@ -79,17 +88,39 @@ impl MonoPartitionConvolver {
         }
     }
 
+    /// Update IR partitions in-place while preserving active FDL history when partition count matches
+    /// (eliminates silent block drops when updating Linear-Phase FIR kernels!).
+    fn swap_partitions(&mut self, partitions: Arc<[Vec<Complex<f32>>]>) {
+        let new_num = partitions.len().max(1);
+        if self.fdl.len() != new_num {
+            self.fdl = (0..new_num)
+                .map(|_| vec![Complex::new(0.0, 0.0); CONV_BINS])
+                .collect();
+            self.fdl_pos = 0;
+        }
+        self.partitions = partitions;
+    }
+
+    fn clear_history(&mut self) {
+        for slot in &mut self.fdl {
+            slot.fill(Complex::new(0.0, 0.0));
+        }
+        self.fdl_pos = 0;
+        self.input_window.fill(0.0);
+        self.out_block.fill(0.0);
+        self.in_fill = 0;
+    }
+
     #[inline]
     fn process_sample(&mut self, x: f32) -> f32 {
-        // Fill second half of overlap-save input window; emit previously computed block
+        let clean_x = if x.is_finite() { x } else { 0.0 };
         let y = self.out_block[self.in_fill];
-        self.input_window[CONV_PARTITION_SIZE + self.in_fill] = x;
+        self.input_window[CONV_PARTITION_SIZE + self.in_fill] = clean_x;
         self.in_fill += 1;
 
         if self.in_fill >= CONV_PARTITION_SIZE {
             self.in_fill = 0;
             self.convolve_block();
-            // Shift new block into previous half for overlap-save continuity
             self.input_window
                 .copy_within(CONV_PARTITION_SIZE..CONV_FFT_SIZE, 0);
         }
@@ -102,7 +133,6 @@ impl MonoPartitionConvolver {
             return;
         }
 
-        // 1. Forward FFT of 512-sample overlap-save window into current FDL slot
         self.time_in.copy_from_slice(&self.input_window);
         let num_p = self.partitions.len();
         let _ = self.fft_fwd.process_with_scratch(
@@ -111,20 +141,16 @@ impl MonoPartitionConvolver {
             &mut self.scratch_fwd,
         );
 
-        // 2. Complex multiply-accumulate across all IR partitions in FDL
         self.spec_accum.fill(Complex::new(0.0, 0.0));
-        for p in 0..num_p {
+        for (p, h_spec) in self.partitions.iter().enumerate() {
             let fdl_idx = (self.fdl_pos + num_p - p) % num_p;
             let x_spec = &self.fdl[fdl_idx];
-            let h_spec = &self.partitions[p];
             for k in 0..CONV_BINS {
                 self.spec_accum[k] += x_spec[k] * h_spec[k];
             }
         }
         self.fdl_pos = (self.fdl_pos + 1) % num_p;
 
-        // 3. Inverse FFT and take valid second half (Overlap-Save: indices 256..512)
-        // Enforce real-valued DC and Nyquist imaginary parts = 0 for realfft c2r safety
         self.spec_accum[0].im = 0.0;
         self.spec_accum[CONV_BINS - 1].im = 0.0;
         let _ = self.fft_inv.process_with_scratch(
@@ -135,12 +161,13 @@ impl MonoPartitionConvolver {
 
         let inv_n = 1.0 / CONV_FFT_SIZE as f32;
         for i in 0..CONV_PARTITION_SIZE {
-            self.out_block[i] = self.time_out[CONV_PARTITION_SIZE + i] * inv_n;
+            let v = self.time_out[CONV_PARTITION_SIZE + i] * inv_n;
+            self.out_block[i] = if v.is_finite() { v } else { 0.0 };
         }
     }
 }
 
-/// Stereo Uniformly Partitioned FFT Convolution Engine (for Room / Studio / Speaker IR simulation).
+/// Stereo Uniformly Partitioned FFT Convolution Engine with exact 256-frame dry/wet latency alignment.
 pub struct StereoConvolver {
     sample_rate: u32,
     fft_fwd: Arc<dyn RealToComplex<f32>>,
@@ -149,8 +176,13 @@ pub struct StereoConvolver {
     wet_mix: f32,
     preamp_lin: f32,
     loaded_key: Option<String>,
+    failed_key: Option<String>,
     left: Option<MonoPartitionConvolver>,
     right: Option<MonoPartitionConvolver>,
+    /// Pre-allocated exact 256-frame dry delay line so `dry` aligns sample-for-sample with `wet` (zero comb filtering!)
+    dry_delay_l: [f32; CONV_PARTITION_SIZE],
+    dry_delay_r: [f32; CONV_PARTITION_SIZE],
+    dry_pos: usize,
 }
 
 impl StereoConvolver {
@@ -166,54 +198,147 @@ impl StereoConvolver {
             wet_mix: 0.35,
             preamp_lin: 1.0,
             loaded_key: None,
+            failed_key: None,
             left: None,
             right: None,
+            dry_delay_l: [0.0; CONV_PARTITION_SIZE],
+            dry_delay_r: [0.0; CONV_PARTITION_SIZE],
+            dry_pos: 0,
         }
     }
 
-    pub fn update_config(&mut self, cfg: &ConvolutionConfig) {
-        self.enabled = cfg.enabled;
-        self.wet_mix = cfg.wet_mix.clamp(0.0, 1.0);
-        self.preamp_lin = db_to_linear(cfg.preamp_db.clamp(-24.0, 24.0));
+    /// Compute canonical asset key (`file:<path>` or `preset:<id>`) for a `ConvolutionConfig`.
+    pub fn desired_key_for(cfg: &ConvolutionConfig) -> Option<String> {
+        cfg.file_path
+            .as_ref()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(|p| format!("file:{p}"))
+            .or_else(|| {
+                cfg.preset_id
+                    .as_ref()
+                    .map(|id| id.trim())
+                    .filter(|id| !id.is_empty())
+                    .map(|id| format!("preset:{id}"))
+            })
+    }
 
+    /// Real-time safe parameter update (ZERO file I/O, ZERO FFT compilation).
+    /// Clears installed impulse immediately when both `file_path` and `preset_id` are cleared (`DSP-M2`).
+    pub fn update_config_rt(&mut self, cfg: &ConvolutionConfig) {
+        self.enabled = cfg.enabled;
+        self.wet_mix = if cfg.wet_mix.is_finite() {
+            cfg.wet_mix.clamp(0.0, 1.0)
+        } else {
+            0.35
+        };
+        let preamp_db = if cfg.preamp_db.is_finite() {
+            cfg.preamp_db.clamp(-24.0, 24.0)
+        } else {
+            0.0
+        };
+        self.preamp_lin = db_to_linear(preamp_db);
+
+        let desired = Self::desired_key_for(cfg);
+        if desired.is_none() && self.loaded_key.is_some() {
+            self.clear_impulse();
+        }
+    }
+
+    /// Standalone convenience update (for offline/tests). Caches failed keys to avoid infinite disk retries.
+    pub fn update_config(&mut self, cfg: &ConvolutionConfig) {
+        self.update_config_rt(cfg);
         if !cfg.enabled {
             return;
         }
-
-        let desired_key = cfg
-            .file_path
-            .as_ref()
-            .filter(|p| !p.trim().is_empty())
-            .map(|p| format!("file:{p}"))
-            .or_else(|| cfg.preset_id.as_ref().map(|id| format!("preset:{id}")));
-
-        if desired_key == self.loaded_key {
+        let desired_key = Self::desired_key_for(cfg);
+        if desired_key == self.loaded_key || desired_key == self.failed_key {
             return;
         }
+        let Some(ref key) = desired_key else {
+            self.clear_impulse();
+            return;
+        };
 
-        if let Some(ref key) = desired_key {
-            let loaded = if let Some(path) = key.strip_prefix("file:") {
-                self.load_wav_file(Path::new(path)).ok()
-            } else { key.strip_prefix("preset:").map(|preset| self.build_builtin_preset(preset)) };
+        let loaded = if let Some(path) = key.strip_prefix("file:") {
+            self.load_wav_file(Path::new(path)).ok()
+        } else {
+            key.strip_prefix("preset:")
+                .map(|preset| self.build_builtin_preset(preset))
+        };
 
-            if let Some(ir) = loaded {
-                self.install_impulse(ir);
-                self.loaded_key = desired_key;
+        if let Some(ir) = loaded {
+            self.install_impulse(ir);
+            self.loaded_key = desired_key;
+            self.failed_key = None;
+        } else {
+            self.clear_impulse();
+            self.failed_key = desired_key;
+        }
+    }
+
+    /// Install a pre-compiled shared impulse produced on a background non-RT worker thread.
+    pub fn install_shared_impulse(
+        &mut self,
+        key: Option<String>,
+        ir: Option<Arc<LoadedImpulse>>,
+    ) {
+        if key == self.loaded_key && ir.is_some() == self.left.is_some() {
+            return;
+        }
+        match (key, ir) {
+            (Some(k), Some(loaded)) => {
+                self.install_impulse_ref(&loaded);
+                self.loaded_key = Some(k);
+                self.failed_key = None;
+            }
+            _ => {
+                self.clear_impulse();
             }
         }
     }
 
+    pub fn clear_impulse(&mut self) {
+        self.left = None;
+        self.right = None;
+        self.loaded_key = None;
+        self.dry_delay_l.fill(0.0);
+        self.dry_delay_r.fill(0.0);
+        self.dry_pos = 0;
+    }
+
+    pub fn clear_history(&mut self) {
+        if let Some(ref mut l) = self.left {
+            l.clear_history();
+        }
+        if let Some(ref mut r) = self.right {
+            r.clear_history();
+        }
+        self.dry_delay_l.fill(0.0);
+        self.dry_delay_r.fill(0.0);
+        self.dry_pos = 0;
+    }
+
     pub fn install_impulse(&mut self, ir: LoadedImpulse) {
-        self.left = Some(MonoPartitionConvolver::new(
-            Arc::clone(&self.fft_fwd),
-            Arc::clone(&self.fft_inv),
-            ir.partitions_l,
-        ));
-        self.right = Some(MonoPartitionConvolver::new(
-            Arc::clone(&self.fft_fwd),
-            Arc::clone(&self.fft_inv),
-            ir.partitions_r,
-        ));
+        self.install_impulse_ref(&ir);
+    }
+
+    pub fn install_impulse_ref(&mut self, ir: &LoadedImpulse) {
+        if let (Some(left), Some(right)) = (self.left.as_mut(), self.right.as_mut()) {
+            left.swap_partitions(Arc::clone(&ir.partitions_l));
+            right.swap_partitions(Arc::clone(&ir.partitions_r));
+        } else {
+            self.left = Some(MonoPartitionConvolver::new(
+                Arc::clone(&self.fft_fwd),
+                Arc::clone(&self.fft_inv),
+                Arc::clone(&ir.partitions_l),
+            ));
+            self.right = Some(MonoPartitionConvolver::new(
+                Arc::clone(&self.fft_fwd),
+                Arc::clone(&self.fft_inv),
+                Arc::clone(&ir.partitions_r),
+            ));
+        }
     }
 
     pub fn compile_impulse_from_stereo(
@@ -222,11 +347,19 @@ impl StereoConvolver {
         ir_l: &[f32],
         ir_r: &[f32],
         normalize: bool,
-    ) -> LoadedImpulse {
+    ) -> Result<LoadedImpulse, ConvolutionError> {
         let max_len = (self.sample_rate as usize) * MAX_IR_SECONDS;
         let len = ir_l.len().min(ir_r.len()).min(max_len);
+        if len == 0 {
+            return Err(ConvolutionError::EmptyIr);
+        }
+        if ir_l[..len].iter().any(|s| !s.is_finite())
+            || ir_r[..len].iter().any(|s| !s.is_finite())
+        {
+            return Err(ConvolutionError::NonFiniteIr);
+        }
 
-        let scale = if normalize && len > 0 {
+        let scale = if normalize {
             let energy: f32 = ir_l[..len]
                 .iter()
                 .zip(&ir_r[..len])
@@ -238,13 +371,15 @@ impl StereoConvolver {
             1.0
         };
 
-        let partitions_l = self.partition_channel(&ir_l[..len], scale);
-        let partitions_r = self.partition_channel(&ir_r[..len], scale);
-        LoadedImpulse {
+        let partitions_l: Arc<[Vec<Complex<f32>>]> =
+            self.partition_channel(&ir_l[..len], scale).into();
+        let partitions_r: Arc<[Vec<Complex<f32>>]> =
+            self.partition_channel(&ir_r[..len], scale).into();
+        Ok(LoadedImpulse {
             name: name.into(),
             partitions_l,
             partitions_r,
-        }
+        })
     }
 
     fn partition_channel(&self, ir: &[f32], scale: f32) -> Vec<Vec<Complex<f32>>> {
@@ -270,36 +405,43 @@ impl StereoConvolver {
     }
 
     /// Load a mono or stereo `.wav` Impulse Response (16/24/32-bit int or float),
-    /// automatically resampling to the engine sample rate via `rubato::Fft` if required.
+    /// enforcing a 32 MiB file size limit, finite samples, and strict WAV error checking.
     pub fn load_wav_file(&self, path: &Path) -> Result<LoadedImpulse, ConvolutionError> {
+        let meta = std::fs::metadata(path)?;
+        if meta.len() > MAX_AUDIO_ASSET_BYTES {
+            return Err(ConvolutionError::FileTooLarge);
+        }
+
         let mut reader = hound::WavReader::open(path)?;
         let spec = reader.spec();
         let channels = spec.channels as usize;
-        if channels == 0 {
+        if channels == 0 || spec.sample_rate == 0 {
             return Err(ConvolutionError::EmptyIr);
         }
 
         let interleaved: Vec<f32> = match spec.sample_format {
-            hound::SampleFormat::Float => reader
-                .samples::<f32>()
-                .filter_map(Result::ok)
-                .collect(),
+            hound::SampleFormat::Float => {
+                reader.samples::<f32>().collect::<Result<Vec<f32>, _>>()?
+            }
             hound::SampleFormat::Int => {
-                let scale = 1.0 / ((1i64 << (spec.bits_per_sample - 1)) as f32);
+                let bits = spec.bits_per_sample.clamp(1, 32);
+                let scale = 1.0 / ((1i64 << (bits - 1)) as f32);
                 reader
                     .samples::<i32>()
-                    .filter_map(Result::ok)
-                    .map(|v| v as f32 * scale)
-                    .collect()
+                    .map(|r| r.map(|v| v as f32 * scale))
+                    .collect::<Result<Vec<f32>, _>>()?
             }
         };
+
+        if interleaved.iter().any(|s| !s.is_finite()) {
+            return Err(ConvolutionError::NonFiniteIr);
+        }
 
         let frames = interleaved.len() / channels;
         if frames == 0 {
             return Err(ConvolutionError::EmptyIr);
         }
 
-        // Convert to stereo interleaved first
         let mut stereo = Vec::with_capacity(frames * 2);
         for f in 0..frames {
             let l = interleaved[f * channels];
@@ -312,23 +454,35 @@ impl StereoConvolver {
             stereo.push(r);
         }
 
-        // Resample offline using rubato 5.1 Fft resampler if sample rate differs
         let final_stereo = if spec.sample_rate != self.sample_rate {
+            let chunk_size = frames.clamp(64, 1024);
+            let mut padded = stereo;
+            let orig_frames = frames;
+            if orig_frames < chunk_size {
+                padded.resize(chunk_size * 2, 0.0);
+            }
+            let in_frames = padded.len() / 2;
             let mut fft_resamp = Fft::<f32>::new(
                 spec.sample_rate as usize,
                 self.sample_rate as usize,
-                1024,
+                chunk_size,
                 2,
                 FixedSync::Both,
             )
             .map_err(|e| ConvolutionError::Resample(e.to_string()))?;
 
-            let adapter = InterleavedSlice::new(&stereo, 2, frames)
+            let adapter = InterleavedSlice::new(&padded, 2, in_frames)
                 .map_err(|e| ConvolutionError::Resample(e.to_string()))?;
             let resampled = fft_resamp
-                .process_all(&adapter, frames, None)
+                .process_all(&adapter, in_frames, None)
                 .map_err(|e| ConvolutionError::Resample(e.to_string()))?;
-            resampled.take_data()
+            let mut data = resampled.take_data();
+            let target_frames = ((orig_frames as f64 * self.sample_rate as f64
+                / spec.sample_rate as f64)
+                .ceil() as usize)
+                .max(1);
+            data.truncate(target_frames * 2);
+            data
         } else {
             stereo
         };
@@ -345,7 +499,7 @@ impl StereoConvolver {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "Custom IR".into());
-        Ok(self.compile_impulse_from_stereo(name, &ir_l, &ir_r, true))
+        self.compile_impulse_from_stereo(name, &ir_l, &ir_r, true)
     }
 
     /// Generate built-in synthetic room/studio acoustic IR presets so users can test Convolution
@@ -362,7 +516,6 @@ impl StereoConvolver {
         let mut ir_l = vec![0.0f32; len.max(256)];
         let mut ir_r = vec![0.0f32; len.max(256)];
 
-        // Direct impulse + realistic early reflections (slightly asymmetric L/R for spatial width)
         ir_l[0] = 0.85;
         ir_r[0] = 0.85;
 
@@ -392,7 +545,6 @@ impl StereoConvolver {
             }
         }
 
-        // Smooth deterministic diffused tail (LCG noise + 1-pole lowpass warmth damping)
         let mut seed_l = 0x1234_5678u32;
         let mut seed_r = 0x9ABC_DEF1u32;
         let mut lp_l = 0.0f32;
@@ -411,6 +563,7 @@ impl StereoConvolver {
         }
 
         self.compile_impulse_from_stereo(name, &ir_l, &ir_r, true)
+            .expect("built-in IR preset is finite and non-empty")
     }
 
     pub fn process_interleaved_stereo(&mut self, samples: &mut [f32]) {
@@ -425,12 +578,20 @@ impl StereoConvolver {
         let pre = self.preamp_lin;
 
         for frame in samples.as_chunks_mut::<2>().0 {
-            let dl = frame[0];
-            let dr = frame[1];
+            let dl = if frame[0].is_finite() { frame[0] } else { 0.0 };
+            let dr = if frame[1].is_finite() { frame[1] } else { 0.0 };
+
+            // Exact CONV_PARTITION_SIZE (256-frame) latency-compensated dry signal (zero comb filtering!)
+            let delayed_dl = self.dry_delay_l[self.dry_pos];
+            let delayed_dr = self.dry_delay_r[self.dry_pos];
+            self.dry_delay_l[self.dry_pos] = dl;
+            self.dry_delay_r[self.dry_pos] = dr;
+            self.dry_pos = (self.dry_pos + 1) % CONV_PARTITION_SIZE;
+
             let wl = left.process_sample(dl) * pre;
             let wr = right.process_sample(dr) * pre;
-            frame[0] = dl * dry + wl * wet;
-            frame[1] = dr * dry + wr * wet;
+            frame[0] = delayed_dl * dry + wl * wet;
+            frame[1] = delayed_dr * dry + wr * wet;
         }
     }
 
@@ -461,12 +622,13 @@ mod tests {
     #[test]
     fn dirac_impulse_passes_signal_with_unity_gain() {
         let mut conv = StereoConvolver::new(48_000);
-        let ir = conv.compile_impulse_from_stereo("Dirac", &[1.0], &[1.0], false);
+        let ir = conv
+            .compile_impulse_from_stereo("Dirac", &[1.0], &[1.0], false)
+            .unwrap();
         conv.install_impulse(ir);
         conv.enabled = true;
         conv.wet_mix = 1.0;
 
-        // Overlap-save block latency is exactly CONV_PARTITION_SIZE (256 frames)
         let total = 1024;
         let mut buf = vec![0.0f32; total * 2];
         for i in 0..total {
@@ -496,12 +658,93 @@ mod tests {
     }
 
     #[test]
+    fn dry_wet_50_percent_mix_has_zero_comb_filtering_at_93_75_hz() {
+        // Without dry latency alignment, 256-frame latency @ 48kHz creates a complete null at 48000 / 512 = 93.75 Hz!
+        let sr = 48_000.0;
+        let mut conv = StereoConvolver::new(48_000);
+        let ir = conv
+            .compile_impulse_from_stereo("Dirac", &[1.0], &[1.0], false)
+            .unwrap();
+        conv.install_impulse(ir);
+        conv.enabled = true;
+        conv.wet_mix = 0.5;
+
+        let frames = 2048;
+        let mut buf = vec![0.0f32; frames * 2];
+        for i in 0..frames {
+            let s = (std::f32::consts::TAU * 93.75 * i as f32 / sr).sin() * 0.5;
+            buf[i * 2] = s;
+            buf[i * 2 + 1] = s;
+        }
+        conv.process_interleaved_stereo(&mut buf);
+
+        let peak = buf[(CONV_PARTITION_SIZE * 2)..]
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(
+            (peak - 0.5).abs() < 0.01,
+            "Dry/wet mix must be latency-aligned with unity 0.5 peak at 93.75 Hz, got {peak}"
+        );
+    }
+
+    #[test]
+    fn partitioned_convolution_matches_direct_time_domain_convolution() {
+        let mut conv = StereoConvolver::new(48_000);
+        let mut ir_l = vec![0.0f32; 400];
+        ir_l[0] = 0.6;
+        ir_l[13] = -0.25;
+        ir_l[270] = 0.35;
+        ir_l[399] = 0.1;
+        let ir = conv
+            .compile_impulse_from_stereo("DirectCheck", &ir_l, &ir_l, false)
+            .unwrap();
+        conv.install_impulse(ir);
+        conv.enabled = true;
+        conv.wet_mix = 1.0;
+
+        let n = 1024;
+        let mut input = vec![0.0f32; n];
+        let mut stereo = vec![0.0f32; n * 2];
+        for i in 0..n {
+            let s = ((i as f32 * 0.13).sin() + 0.5 * (i as f32 * 0.37).cos()) * 0.3;
+            input[i] = s;
+            stereo[i * 2] = s;
+            stereo[i * 2 + 1] = s;
+        }
+        conv.process_interleaved_stereo(&mut stereo);
+
+        for t in CONV_PARTITION_SIZE..n {
+            let src_t = t - CONV_PARTITION_SIZE;
+            let mut expected = 0.0f32;
+            for (k, &h) in ir_l.iter().enumerate() {
+                if src_t >= k {
+                    expected += input[src_t - k] * h;
+                }
+            }
+            assert!(
+                (stereo[t * 2] - expected).abs() < 1e-4,
+                "partitioned vs direct mismatch at {t}: got {}, expected {expected}",
+                stereo[t * 2]
+            );
+        }
+    }
+
+    #[test]
+    fn nan_impulse_is_rejected_cleanly() {
+        let conv = StereoConvolver::new(48_000);
+        let res = conv.compile_impulse_from_stereo("Bad", &[1.0, f32::NAN], &[1.0, 0.0], false);
+        assert!(matches!(res, Err(ConvolutionError::NonFiniteIr)));
+    }
+
+    #[test]
     fn delayed_impulse_across_partitions_shifts_accurately() {
         let mut conv = StereoConvolver::new(48_000);
-        let delay = 350usize; // crosses 256-sample partition boundary into partition #1!
+        let delay = 350usize;
         let mut ir_vec = vec![0.0f32; 512];
         ir_vec[delay] = 0.75;
-        let ir = conv.compile_impulse_from_stereo("Delayed", &ir_vec, &ir_vec, false);
+        let ir = conv
+            .compile_impulse_from_stereo("Delayed", &ir_vec, &ir_vec, false)
+            .unwrap();
         conv.install_impulse(ir);
         conv.enabled = true;
         conv.wet_mix = 1.0;

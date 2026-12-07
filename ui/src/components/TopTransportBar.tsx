@@ -28,6 +28,7 @@ interface Props {
     systemMuted: boolean;
   };
   installingDriver: boolean;
+  telemetryStale?: boolean;
   appVersion?: string;
   onOpenAbout?: () => void;
   onToggleBypass: () => void;
@@ -71,6 +72,7 @@ export const TopTransportBar: React.FC<Props> = ({
   snapshot,
   visHud,
   installingDriver,
+  telemetryStale,
   appVersion,
   onOpenAbout,
   onToggleBypass,
@@ -84,6 +86,7 @@ export const TopTransportBar: React.FC<Props> = ({
 }) => {
   const virtualCandidates = snapshot.devices.filter((d) => d.is_virtual_candidate);
   const [draggingVol, setDraggingVol] = useState<number | null>(null);
+  const isPointerDraggingRef = useRef(false);
   const lastCommittedVolRef = useRef<{ vol: number; untilMs: number }>({ vol: 1, untilMs: 0 });
 
   const liveSysVol = visHud.systemVolume ?? snapshot.system_volume ?? 1;
@@ -186,6 +189,7 @@ export const TopTransportBar: React.FC<Props> = ({
         {/* Built-in Studio Test Signal */}
         <button
           className={`btn btn-sm ${snapshot.test_signal_active ? 'btn-safe active' : ''}`}
+          aria-pressed={snapshot.test_signal_active}
           onClick={onToggleTestSignal}
           title="เปิดสัญญาณเสียงทดสอบในตัว (Bass Kick + Mid Chord + Treble Shimmer) สำหรับทดสอบ EQ/AutoEQ และกราฟคลื่นเสียง"
         >
@@ -219,6 +223,7 @@ export const TopTransportBar: React.FC<Props> = ({
         ) : (
           <button
             className={`btn ${config.global_bypass ? 'btn-danger active' : 'btn-safe active'}`}
+            aria-pressed={config.global_bypass}
             onClick={onToggleBypass}
             title="ปิด/เปิดการประมวลผล EQ และเอฟเฟกต์ทั้งหมด (Ctrl+Alt+E)"
           >
@@ -244,6 +249,8 @@ export const TopTransportBar: React.FC<Props> = ({
           <button
             className={`btn btn-sm ${isEffectivelyMuted ? 'btn-danger active' : ''}`}
             style={{ padding: '4px 6px' }}
+            aria-label={liveSysMuted ? 'Unmute Master Volume' : 'Mute Master Volume'}
+            aria-pressed={liveSysMuted}
             onClick={() => onSetMasterMute(!liveSysMuted)}
             title={liveSysMuted ? 'Unmute Master / Windows System' : 'Mute Master / Windows System'}
           >
@@ -265,26 +272,38 @@ export const TopTransportBar: React.FC<Props> = ({
             </div>
             <input
               type="range"
+              aria-label="System Master Volume"
               className="studio-slider"
               style={{ width: 76 }}
               min={0}
               max={1}
               step={0.01}
               value={displayVol}
-              onPointerDown={() => setDraggingVol(liveSysVol)}
+              onPointerDown={() => {
+                isPointerDraggingRef.current = true;
+                setDraggingVol(liveSysVol);
+              }}
               onChange={(e) => {
                 const v = parseFloat(e.target.value);
-                setDraggingVol(v);
+                if (isPointerDraggingRef.current) {
+                  setDraggingVol(v);
+                }
                 lastCommittedVolRef.current = { vol: v, untilMs: performance.now() + 180 };
                 onSetMasterVolume(v);
               }}
               onPointerUp={() => {
+                isPointerDraggingRef.current = false;
                 if (draggingVol !== null) {
                   lastCommittedVolRef.current = { vol: draggingVol, untilMs: performance.now() + 180 };
                 }
                 setDraggingVol(null);
               }}
+              onPointerCancel={() => {
+                isPointerDraggingRef.current = false;
+                setDraggingVol(null);
+              }}
               onBlur={() => {
+                isPointerDraggingRef.current = false;
                 if (draggingVol !== null) {
                   lastCommittedVolRef.current = { vol: draggingVol, untilMs: performance.now() + 180 };
                 }
@@ -302,8 +321,8 @@ export const TopTransportBar: React.FC<Props> = ({
         </div>
         <div className="telemetry-cell">
           <span className="telemetry-label">Short LUFS</span>
-          <span className="telemetry-val mono">
-            {visHud.lufs > -69 ? `${visHud.lufs.toFixed(1)}` : '—'}
+          <span className="telemetry-val mono" style={telemetryStale ? { color: 'var(--sig-warn)' } : undefined}>
+            {telemetryStale ? 'STALE' : visHud.lufs > -69 ? `${visHud.lufs.toFixed(1)}` : '—'}
           </span>
         </div>
         <div className="telemetry-cell">

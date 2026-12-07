@@ -3,11 +3,8 @@ use nada_core::{AbSlot, store};
 use std::sync::atomic::Ordering;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
-/// Attach Zero-WebView Background Mode close interception to the main window:
-/// Closing destroys the WebView2 process (freeing 100% of UI RAM) while keeping the Rust
-/// Audio Engine + System Tray alive in the background.
 pub fn attach_close_to_tray_handler(window: &WebviewWindow) {
     let win_clone = window.clone();
     window.on_window_event(move |event| {
@@ -29,7 +26,6 @@ pub fn attach_close_to_tray_handler(window: &WebviewWindow) {
     });
 }
 
-/// Focus the existing Studio window or recreate it on demand after Zero-WebView Tray destruction.
 pub fn ensure_main_window(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.engine.set_visualizer_active(true);
@@ -42,9 +38,9 @@ pub fn ensure_main_window(app: &AppHandle) {
     }
 
     if let Ok(win) = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .title("NadaEQ — Real-Time Audio Studio & Per-App Router")
-        .inner_size(1220.0, 760.0)
-        .min_inner_size(860.0, 600.0)
+        .title(crate::MAIN_WINDOW_TITLE)
+        .inner_size(crate::MAIN_WINDOW_WIDTH, crate::MAIN_WINDOW_HEIGHT)
+        .min_inner_size(crate::MAIN_WINDOW_MIN_WIDTH, crate::MAIN_WINDOW_MIN_HEIGHT)
         .additional_browser_args(crate::WEBVIEW_DIET_ARGS)
         .center()
         .build()
@@ -127,11 +123,15 @@ pub fn build_system_tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => ensure_main_window(app),
             "toggle_bypass" => {
                 let st = app.state::<AppState>();
-                st.engine.update_config(|c| c.global_bypass = !c.global_bypass);
+                let updated = st
+                    .engine
+                    .update_config(|c| c.global_bypass = !c.global_bypass);
+                let _ = app.emit("nada://config-updated", &updated);
             }
             "cycle_device" => {
                 let st = app.state::<AppState>();
-                let _ = st.engine.cycle_priority_device();
+                let updated = st.engine.cycle_priority_device();
+                let _ = app.emit("nada://config-updated", &updated);
             }
             "preset_flat" => apply_quick_preset(app, "Flat"),
             "preset_harman" => apply_quick_preset(app, "Music Harman"),
@@ -139,8 +139,7 @@ pub fn build_system_tray(app: &AppHandle) -> tauri::Result<()> {
             "preset_night" => apply_quick_preset(app, "Late Night"),
             "safe_quit" => {
                 let st = app.state::<AppState>();
-                st.should_exit.store(true, Ordering::Relaxed);
-                st.engine.shutdown_and_restore_default();
+                st.should_exit.store(true, Ordering::SeqCst);
                 app.exit(0);
             }
             _ => {}
@@ -171,7 +170,7 @@ fn apply_quick_preset(app: &AppHandle, preset_name: &str) {
     let st = app.state::<AppState>();
     let snap = st.engine.snapshot();
     if let Some(dev_id) = snap.active_primary_device_id {
-        st.engine.update_config(|cfg| {
+        let updated = st.engine.update_config(|cfg| {
             if let Some(prof) = cfg.devices.get_mut(&dev_id) {
                 match prof.active_slot {
                     AbSlot::A => prof.master_eq_a = found.clone(),
@@ -179,5 +178,6 @@ fn apply_quick_preset(app: &AppHandle, preset_name: &str) {
                 }
             }
         });
+        let _ = app.emit("nada://config-updated", &updated);
     }
 }

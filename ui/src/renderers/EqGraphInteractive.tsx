@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { evalEqResponse, isTauriRuntime } from '../ipc/bridge';
 import {
   AUTOEQ_RT_FREQS,
   type DecodedVisFrame,
@@ -13,6 +14,7 @@ interface Props {
   onChangeProfile: (next: EqProfile) => void;
   frameRef: React.MutableRefObject<DecodedVisFrame | null>;
   autoEqEnabled: boolean;
+  disabled?: boolean;
 }
 
 const MIN_FREQ = 20;
@@ -22,8 +24,17 @@ const MAX_DB = 24;
 const GRID_FREQS = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
 const GRID_DBS = [-18, -12, -6, 0, 6, 12, 18];
 
+// Precomputed 192-point log-spaced frequency grid matching Rust `eval_eq_response`
+const CURVE_POINTS = 192;
+const LOG_GRID_FREQS: number[] = Array.from({ length: CURVE_POINTS }, (_, i) => {
+  const t = i / (CURVE_POINTS - 1);
+  return MIN_FREQ * Math.pow(MAX_FREQ / MIN_FREQ, t);
+});
+
 function freqToX(freq: number, w: number): number {
-  const t = Math.log10(Math.max(MIN_FREQ, Math.min(MAX_FREQ, freq)) / MIN_FREQ) / Math.log10(MAX_FREQ / MIN_FREQ);
+  const t =
+    Math.log10(Math.max(MIN_FREQ, Math.min(MAX_FREQ, freq)) / MIN_FREQ) /
+    Math.log10(MAX_FREQ / MIN_FREQ);
   return t * w;
 }
 
@@ -42,7 +53,7 @@ function yToDb(y: number, h: number): number {
   return MAX_DB - t * (MAX_DB - MIN_DB);
 }
 
-/** Fast client-side SVF magnitude approximation matching backend Cytomic SVF for 120fps drag feedback */
+/** Fast client-side SVF magnitude approximation used while dragging or before Rust response arrives */
 function bandMagnitudeDb(band: EqBand, freq: number): number {
   if (!band.enabled) return 0;
   const f0 = Math.max(15, band.freq_hz);
@@ -101,6 +112,15 @@ function evalAutoEqCurveDb(gains: Float32Array, freq: number): number {
   return sum;
 }
 
+function sampleBackendCurve(curve: number[], tNorm: number): number {
+  const pos = Math.max(0, Math.min(1, tNorm)) * (curve.length - 1);
+  const idx = Math.floor(pos);
+  const frac = pos - idx;
+  const a = curve[idx] ?? 0;
+  const b = curve[Math.min(curve.length - 1, idx + 1)] ?? a;
+  return a + (b - a) * frac;
+}
+
 export const EqGraphInteractive: React.FC<Props> = ({
   profile,
   selectedBandId,
@@ -108,6 +128,7 @@ export const EqGraphInteractive: React.FC<Props> = ({
   onChangeProfile,
   frameRef,
   autoEqEnabled,
+  disabled = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -122,11 +143,36 @@ export const EqGraphInteractive: React.FC<Props> = ({
   hoverRef.current = hoverBandId;
   const autoEqRef = useRef(autoEqEnabled);
   autoEqRef.current = autoEqEnabled;
+  const backendCurveRef = useRef<number[] | null>(null);
+  const curveReqSeqRef = useRef(0);
   const dirtyRef = useRef(true);
 
   useEffect(() => {
     dirtyRef.current = true;
   }, [profile, selectedBandId, hoverBandId, autoEqEnabled]);
+
+  // Query exact Rust transfer function (includes Preamp, Auto-Gain Trim, Solo Band, and exact SVF slopes)
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      backendCurveRef.current = null;
+      return;
+    }
+    const seq = ++curveReqSeqRef.current;
+    const delayMs = draggingRef.current !== null ? 45 : 16;
+    const timer = window.setTimeout(() => {
+      evalEqResponse(profile, LOG_GRID_FREQS)
+        .then((curve) => {
+          if (curveReqSeqRef.current === seq && curve.length === CURVE_POINTS) {
+            backendCurveRef.current = curve;
+            dirtyRef.current = true;
+          }
+        })
+        .catch(() => {});
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [profile]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -135,7 +181,7 @@ export const EqGraphInteractive: React.FC<Props> = ({
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
-    // Cache CSS tokens ONCE on mount (eliminates 18 getComputedStyle calls per animation frame!)
+    // Cache CSS tokens ONCE on mount
     const cs = getComputedStyle(document.documentElement);
     const tok = (k: string, fb: string) => cs.getPropertyValue(k).trim() || fb;
     const colors = {
@@ -144,7 +190,7 @@ export const EqGraphInteractive: React.FC<Props> = ({
       bgPanel: tok('--bg-panel', '#11151c'),
       borderHairline: tok('--border-hairline', '#1f2632'),
       borderActive: tok('--border-active', '#3c4d66'),
-      textMuted: tok('--text-muted', '#647285'),
+      textMuted: tok('--text-muted', '#8b9bb0'),
       textPrimary: tok('--text-primary', '#eef2f7'),
       textInverse: tok('--text-inverse', '#090c10'),
       sigAutoeq: tok('--sig-autoeq', '#22d3ee'),
@@ -155,12 +201,12 @@ export const EqGraphInteractive: React.FC<Props> = ({
     let logicalW = 0;
     let logicalH = 0;
     const syncSize = () => {
-      const rect = container.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
       logicalW = rect.width;
       logicalH = rect.height;
-      const pw = Math.max(1, Math.floor(rect.width * dpr));
-      const ph = Math.max(1, Math.floor(rect.height * dpr));
+      const pw = Math.max(1, Math.round(rect.width * dpr));
+      const ph = Math.max(1, Math.round(rect.height * dpr));
       if (canvas.width !== pw || canvas.height !== ph) {
         canvas.width = pw;
         canvas.height = ph;
@@ -172,6 +218,25 @@ export const EqGraphInteractive: React.FC<Props> = ({
     const ro = new ResizeObserver(syncSize);
     ro.observe(container);
 
+    let dprMql: MediaQueryList | null = null;
+    const bindDpr = () => {
+      dprMql?.removeEventListener('change', onDprChange);
+      dprMql = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      dprMql.addEventListener('change', onDprChange);
+    };
+    const onDprChange = () => {
+      syncSize();
+      bindDpr();
+    };
+    bindDpr();
+
+    const motionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let reducedMotion = motionMql.matches;
+    const onMotionChange = (e: MediaQueryListEvent) => {
+      reducedMotion = e.matches;
+    };
+    motionMql.addEventListener('change', onMotionChange);
+
     let rafId = 0;
     let lastDrawnSeq = -1;
     let lastDrawMs = 0;
@@ -180,9 +245,10 @@ export const EqGraphInteractive: React.FC<Props> = ({
       const frame = frameRef.current;
       const hasFreshSpectrum =
         frame !== null && frame.wfSeq !== lastDrawnSeq && frame.spectrumPostDb.length > 0;
+      const spectrumDue = reducedMotion ? nowMs - lastDrawMs >= 100 : true;
       if (
         document.visibilityState === 'visible' &&
-        (dirtyRef.current || (hasFreshSpectrum && nowMs - lastDrawMs >= 16))
+        (dirtyRef.current || (hasFreshSpectrum && spectrumDue))
       ) {
         const w = logicalW;
         const h = logicalH;
@@ -286,40 +352,44 @@ export const EqGraphInteractive: React.FC<Props> = ({
             ctx.setLineDash([]);
           }
 
-          // 4. Composite Parametric EQ Response Curve + Area Fill
-          const samples = Math.floor(w / 2);
+          // 4. Composite Parametric EQ Response Curve + Area Fill (exact Rust transfer response when ready)
+          const samples = Math.max(64, Math.floor(w / 2));
           const zeroY = dbToY(0, h);
+          const backendCurve = draggingRef.current === null ? backendCurveRef.current : null;
+          const evalCurveDb = (tNorm: number, f: number): number => {
+            if (prof.bypassed) return 0;
+            if (backendCurve && backendCurve.length === CURVE_POINTS) {
+              return sampleBackendCurve(backendCurve, tNorm);
+            }
+            let totalDb = prof.preamp_db;
+            for (const b of prof.bands) {
+              if (prof.solo_band_id !== null && b.id !== prof.solo_band_id) continue;
+              totalDb += bandMagnitudeDb(b, f);
+            }
+            return totalDb;
+          };
+
           ctx.beginPath();
           ctx.moveTo(0, zeroY);
           for (let i = 0; i <= samples; i++) {
-            const px = (i / samples) * w;
+            const tNorm = i / samples;
+            const px = tNorm * w;
             const f = xToFreq(px, w);
-            let totalDb = 0;
-            if (!prof.bypassed) {
-              for (const b of prof.bands) {
-                totalDb += bandMagnitudeDb(b, f);
-              }
-            }
-            ctx.lineTo(px, dbToY(totalDb, h));
+            ctx.lineTo(px, dbToY(evalCurveDb(tNorm, f), h));
           }
           ctx.lineTo(w, zeroY);
           ctx.closePath();
-          ctx.fillStyle = prof.bypassed ? 'rgba(100,114,133,0.08)' : 'rgba(56, 189, 248, 0.14)';
+          ctx.fillStyle = prof.bypassed ? 'rgba(139,155,176,0.08)' : 'rgba(56, 189, 248, 0.14)';
           ctx.fill();
 
           ctx.strokeStyle = prof.bypassed ? colors.textMuted : colors.sigAccent;
           ctx.lineWidth = 2.2;
           ctx.beginPath();
           for (let i = 0; i <= samples; i++) {
-            const px = (i / samples) * w;
+            const tNorm = i / samples;
+            const px = tNorm * w;
             const f = xToFreq(px, w);
-            let totalDb = 0;
-            if (!prof.bypassed) {
-              for (const b of prof.bands) {
-                totalDb += bandMagnitudeDb(b, f);
-              }
-            }
-            const py = dbToY(totalDb, h);
+            const py = dbToY(evalCurveDb(tNorm, f), h);
             if (i === 0) ctx.moveTo(px, py);
             else ctx.lineTo(px, py);
           }
@@ -369,6 +439,8 @@ export const EqGraphInteractive: React.FC<Props> = ({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      dprMql?.removeEventListener('change', onDprChange);
+      motionMql.removeEventListener('change', onMotionChange);
     };
   }, [frameRef]);
 
@@ -386,13 +458,26 @@ export const EqGraphInteractive: React.FC<Props> = ({
     return null;
   };
 
+  const releaseDrag = (e?: React.PointerEvent<HTMLCanvasElement>) => {
+    if (draggingRef.current !== null) {
+      if (e && canvasRef.current?.hasPointerCapture(e.pointerId)) {
+        try {
+          canvasRef.current.releasePointerCapture(e.pointerId);
+        } catch {}
+      }
+      draggingRef.current = null;
+      dirtyRef.current = true;
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (disabled) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
+    canvas.focus();
     const hit = hitTestBand(e.clientX, e.clientY);
     if (hit) {
       if (e.button === 2) {
-        // Right-click toggles enabled
         onChangeProfile({
           ...profile,
           bands: profile.bands.map((b) => (b.id === hit.id ? { ...b, enabled: !b.enabled } : b)),
@@ -428,6 +513,7 @@ export const EqGraphInteractive: React.FC<Props> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (disabled) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (draggingRef.current !== null) {
@@ -445,11 +531,8 @@ export const EqGraphInteractive: React.FC<Props> = ({
     setHoverBandId(hit ? hit.id : null);
   };
 
-  const handlePointerUp = () => {
-    draggingRef.current = null;
-  };
-
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (disabled) return;
     const targetId = hoverBandId ?? selectedBandId;
     if (targetId === null) return;
     e.preventDefault();
@@ -464,19 +547,92 @@ export const EqGraphInteractive: React.FC<Props> = ({
     });
   };
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
+    if (disabled || profile.bands.length === 0) return;
+    const bands = profile.bands;
+    const curIdx = bands.findIndex((b) => b.id === selectedBandId);
+    const activeBand = curIdx >= 0 ? bands[curIdx] : bands[0];
+
+    if (e.key === '[' || e.key === ']') {
+      e.preventDefault();
+      const idx = curIdx >= 0 ? curIdx : 0;
+      const nextIdx = (idx + (e.key === ']' ? 1 : -1) + bands.length) % bands.length;
+      onSelectBand(bands[nextIdx].id);
+      return;
+    }
+    if (!activeBand) return;
+
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const ratio = e.shiftKey ? 1.01 : 1.05;
+      const mult = e.key === 'ArrowRight' ? ratio : 1 / ratio;
+      const nextFreq = Math.round(Math.max(MIN_FREQ, Math.min(MAX_FREQ, activeBand.freq_hz * mult)));
+      onChangeProfile({
+        ...profile,
+        bands: bands.map((b) => (b.id === activeBand.id ? { ...b, freq_hz: nextFreq } : b)),
+      });
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const step = e.shiftKey ? 0.1 : 0.5;
+      const delta = e.key === 'ArrowUp' ? step : -step;
+      const nextGain =
+        Math.round(Math.max(MIN_DB, Math.min(MAX_DB, activeBand.gain_db + delta)) * 10) / 10;
+      onChangeProfile({
+        ...profile,
+        bands: bands.map((b) => (b.id === activeBand.id ? { ...b, gain_db: nextGain } : b)),
+      });
+    } else if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') {
+      e.preventDefault();
+      const factor = e.key === '+' || e.key === '=' ? 1.12 : 1 / 1.12;
+      const nextQ = Math.round(Math.max(0.15, Math.min(24, activeBand.q * factor)) * 100) / 100;
+      onChangeProfile({
+        ...profile,
+        bands: bands.map((b) => (b.id === activeBand.id ? { ...b, q: nextQ } : b)),
+      });
+    } else if (e.key === ' ') {
+      e.preventDefault();
+      onChangeProfile({
+        ...profile,
+        bands: bands.map((b) => (b.id === activeBand.id ? { ...b, enabled: !b.enabled } : b)),
+      });
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      const remaining = bands.filter((b) => b.id !== activeBand.id);
+      onChangeProfile({
+        ...profile,
+        solo_band_id: profile.solo_band_id === activeBand.id ? null : profile.solo_band_id,
+        bands: remaining,
+      });
+      onSelectBand(remaining[0]?.id ?? null);
+    }
+  };
+
   return (
     <div
       ref={containerRef}
       className="canvas-frame"
-      style={{ height: 245, cursor: hoverBandId ? 'grab' : 'crosshair' }}
-      title="คลิกพื้นที่ว่างเพื่อเพิ่มจุด EQ • ลากจุดเพื่อปรับ Hz/dB • หมุนลูกกลิ้งปรับค่า Q • คลิกขวาเปิด/ปิดจุด"
+      style={{
+        height: 245,
+        cursor: disabled ? 'not-allowed' : hoverBandId ? 'grab' : 'crosshair',
+        opacity: disabled ? 0.55 : 1,
+      }}
+      title="คลิกพื้นที่ว่างเพื่อเพิ่มจุด EQ • ลากจุดหรือใช้ปุ่มลูกศรเพื่อปรับ Hz/dB • หมุนลูกกลิ้งหรือกด +/- ปรับ Q • [ / ] สลับจุด • Space เปิด/ปิด • Delete ลบ"
     >
       <canvas
         ref={canvasRef}
+        tabIndex={disabled ? -1 : 0}
+        role="application"
+        aria-label="Interactive Parametric EQ Graph (Arrow keys adjust frequency and gain, +/- adjusts Q, [ and ] switch bands, Space toggles band, Delete removes band)"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        onPointerUp={releaseDrag}
+        onPointerCancel={releaseDrag}
+        onLostPointerCapture={() => {
+          draggingRef.current = null;
+          dirtyRef.current = true;
+        }}
         onWheel={handleWheel}
+        onKeyDown={handleKeyDown}
         onContextMenu={(e) => e.preventDefault()}
       />
     </div>

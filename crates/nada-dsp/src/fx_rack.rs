@@ -1,4 +1,4 @@
-use crate::eq::{SvfCoeffs, SvfStereoSection};
+use crate::eq::{SvfCoeffs, SvfStereoSection, flush_denormal};
 use nada_core::{BassMode, FilterType, FxRackConfig};
 
 const HAAS_BUF_LEN: usize = 1024; // >21 ms @ 48 kHz
@@ -20,11 +20,17 @@ impl CombFilter {
         }
     }
 
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+        self.filter_store = 0.0;
+    }
+
     #[inline]
     fn process(&mut self, input: f32, feedback: f32, damp: f32) -> f32 {
         let out = self.buf[self.idx];
-        self.filter_store = out * (1.0 - damp) + self.filter_store * damp;
-        self.buf[self.idx] = input + self.filter_store * feedback;
+        self.filter_store = flush_denormal(out * (1.0 - damp) + self.filter_store * damp);
+        self.buf[self.idx] = flush_denormal(input + self.filter_store * feedback);
         self.idx += 1;
         if self.idx >= self.buf.len() {
             self.idx = 0;
@@ -33,7 +39,7 @@ impl CombFilter {
     }
 }
 
-/// Schroeder allpass diffuser for silky stereo reverberation density.
+/// Unity-gain Schroeder all-pass diffuser (`|H(e^{jw})| = 1.0` across all frequencies, `DSP-M13`).
 struct AllpassFilter {
     buf: Vec<f32>,
     idx: usize,
@@ -47,16 +53,21 @@ impl AllpassFilter {
         }
     }
 
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+    }
+
     #[inline]
     fn process(&mut self, input: f32) -> f32 {
         let buf_out = self.buf[self.idx];
-        let out = -input + buf_out;
-        self.buf[self.idx] = input + buf_out * 0.5;
+        let v = flush_denormal(input + 0.5 * buf_out);
+        self.buf[self.idx] = v;
         self.idx += 1;
         if self.idx >= self.buf.len() {
             self.idx = 0;
         }
-        out
+        buf_out - 0.5 * v
     }
 }
 
@@ -254,6 +265,31 @@ impl FxRackProcessor {
         self.warmth_lp.snap_to_target();
     }
 
+    pub fn clear_history(&mut self) {
+        self.haas_buf_r.fill(0.0);
+        self.haas_write = 0;
+        self.bass_env = 0.0;
+        self.clarity_dc_l = 0.0;
+        self.clarity_dc_r = 0.0;
+        self.clarity_env = 0.0;
+        self.tube_dc_l = 0.0;
+        self.tube_dc_r = 0.0;
+        self.dyn_fast_env = 0.0;
+        self.dyn_slow_env = 0.0;
+        for c in &mut self.combs_l {
+            c.clear();
+        }
+        for c in &mut self.combs_r {
+            c.clear();
+        }
+        for ap in &mut self.allpass_l {
+            ap.clear();
+        }
+        for ap in &mut self.allpass_r {
+            ap.clear();
+        }
+    }
+
     /// Process interleaved stereo samples in-place (zero allocation).
     pub fn process_interleaved_stereo(&mut self, samples: &mut [f32]) {
         if !self.cfg.enabled {
@@ -349,13 +385,14 @@ impl FxRackProcessor {
                 }
             }
 
-            // --- 3. 3D Surround & Differential Haas (Mono-Bass Protected <140 Hz) ---
+            // --- 3. 3D Surround & Differential Haas (True <140 Hz Mono-Bass Lock, `DSP-L5`) ---
             if surround_on {
                 let (sub_l, sub_r) = self.surround_bass_lp.process_stereo(l, r, 1.0);
                 let hi_l = l - sub_l;
                 let hi_r = r - sub_r;
+                let sub_mono = 0.5 * (sub_l + sub_r);
 
-                // Mid/Side stereo widening strictly above 140 Hz so sub-bass stays centered
+                // Mid/Side stereo widening strictly above 140 Hz so sub-bass stays phase-locked mono
                 let mid = 0.5 * (hi_l + hi_r);
                 let side = 0.5 * (hi_l - hi_r) * width;
                 let w_l = mid + side;
@@ -369,8 +406,8 @@ impl FxRackProcessor {
                 }
                 self.haas_write = (self.haas_write + 1) & HAAS_MASK;
 
-                l = sub_l + w_l;
-                r = sub_r + w_r;
+                l = sub_mono + w_l;
+                r = sub_mono + w_r;
             }
 
             // --- 4. 6N1J Tube Simulator & Analog Warmth ---
@@ -537,5 +574,56 @@ mod tests {
             tail_energy += buf[i * 2] * buf[i * 2] + buf[i * 2 + 1] * buf[i * 2 + 1];
         }
         assert!(tail_energy > 1e-4, "Reverb decay tail missing: {tail_energy}");
+    }
+
+    #[test]
+    fn schroeder_allpass_is_unity_magnitude_and_mono_bass_sums_sub_140hz() {
+        // 1. Verify Schroeder all-pass preserves RMS energy (unity magnitude!)
+        let mut ap = AllpassFilter::new(37);
+        let mut in_e = 0.0f32;
+        let mut out_e = 0.0f32;
+        for i in 0..8000 {
+            let x = (2.0 * PI * 650.0 * i as f32 / 48_000.0).sin() * 0.5;
+            let y = ap.process(x);
+            if i >= 2000 {
+                in_e += x * x;
+                out_e += y * y;
+            }
+        }
+        assert!(
+            ((out_e / in_e) - 1.0).abs() < 0.02,
+            "Schroeder all-pass should have unity magnitude, ratio={}",
+            out_e / in_e
+        );
+
+        // 2. Hard-left 60 Hz sub-bass should be mono-summed equally into L and R when surround is on
+        let mut fx = FxRackProcessor::new(48_000.0);
+        fx.update_config(FxRackConfig {
+            enabled: true,
+            bass_enabled: false,
+            clarity_enabled: false,
+            surround_enabled: true,
+            stereo_width: 1.5,
+            haas_delay_ms: 0.0,
+            ..FxRackConfig::default()
+        });
+        fx.snap_filters();
+        let frames = 4800;
+        let mut buf = vec![0.0f32; frames * 2];
+        for i in 0..frames {
+            buf[i * 2] = (2.0 * PI * 60.0 * i as f32 / 48_000.0).sin() * 0.5;
+            buf[i * 2 + 1] = 0.0;
+        }
+        fx.process_interleaved_stereo(&mut buf);
+        let mut l_e = 0.0f32;
+        let mut r_e = 0.0f32;
+        for i in 2400..frames {
+            l_e += buf[i * 2] * buf[i * 2];
+            r_e += buf[i * 2 + 1] * buf[i * 2 + 1];
+        }
+        assert!(
+            r_e > l_e * 0.45,
+            "60Hz hard-left bass should be centered via mono-bass lock (L={l_e}, R={r_e})"
+        );
     }
 }

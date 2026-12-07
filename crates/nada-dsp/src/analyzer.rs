@@ -399,14 +399,12 @@ impl RealtimeAnalyzer {
         let latest_end = self.ring_pos;
         let oldest_anchor = (latest_end + len - VIS_SCOPE_LEN - search_span) % len;
 
-        let mut trigger_offset = search_span / 2; // fallback midpoint if silent
-        let mut armed = false;
-        for step in 0..search_span {
-            let idx = (oldest_anchor + step) % len;
-            let s = self.post_ring[idx];
-            if s < -0.002 {
-                armed = true;
-            } else if armed && s >= 0.0 {
+        // Search backwards from newest valid trigger window so oscilloscope always displays freshest cycle (`DSP-L7`)
+        let mut trigger_offset = search_span / 2;
+        for step in (1..search_span).rev() {
+            let prev_idx = (oldest_anchor + step - 1) % len;
+            let curr_idx = (oldest_anchor + step) % len;
+            if self.post_ring[prev_idx] < -0.002 && self.post_ring[curr_idx] >= 0.0 {
                 trigger_offset = step;
                 break;
             }

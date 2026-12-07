@@ -23,6 +23,7 @@ pub struct MicProcessor {
     last_vad: f32,
     // Hysteresis Gate state
     gate_env: f32,
+    gate_env_alpha: f32,
     gate_open: bool,
     gate_gain: f32,
     gate_att: f32,
@@ -64,6 +65,7 @@ impl MicProcessor {
             fifo_pos: 0,
             last_vad: 0.0,
             gate_env: 0.0,
+            gate_env_alpha: 1.0 - (-1.0 / (sample_rate.max(8_000.0) * 0.003)).exp(),
             gate_open: false,
             gate_gain: 0.0,
             gate_att: 1.0 - (-1.0 / (sample_rate * 0.005)).exp(),
@@ -72,11 +74,18 @@ impl MicProcessor {
             comp_att: 1.0 - (-1.0 / (sample_rate * 0.008)).exp(),
             comp_rel: 1.0 - (-1.0 / (sample_rate * 0.120)).exp(),
             eq,
-            stereo_scratch: Vec::with_capacity(RNNOISE_FRAME * 4),
+            stereo_scratch: vec![0.0; RNNOISE_FRAME * 4],
         }
     }
 
     pub fn update_config(&mut self, cfg: MicChainConfig) {
+        if cfg.ai_denoise_enabled != self.cfg.ai_denoise_enabled {
+            // Reset RNNoise framing FIFOs cleanly when toggling denoise (`DSP-M12`)
+            self.fifo_pos = 0;
+            self.in_fifo.fill(0.0);
+            self.out_fifo.fill(0.0);
+            self.last_vad = 0.0;
+        }
         self.rumble_hpf.set_target(SvfCoeffs::design(
             FilterType::HighPass,
             self.sample_rate,
@@ -84,7 +93,7 @@ impl MicProcessor {
             0.0,
             0.707,
         ));
-        self.eq.update_profile(&cfg.eq, false);
+        self.eq.update_profile_rt(&cfg.eq, false);
         self.cfg = cfg;
     }
 
@@ -148,7 +157,7 @@ impl MicProcessor {
             let abs_x = x.abs();
 
             if gate_on {
-                self.gate_env = self.gate_env * 0.99 + abs_x * 0.01;
+                self.gate_env += (abs_x - self.gate_env) * self.gate_env_alpha;
                 if !self.gate_open && self.gate_env >= gate_open_lin {
                     self.gate_open = true;
                 } else if self.gate_open && self.gate_env <= gate_close_lin {
@@ -172,13 +181,18 @@ impl MicProcessor {
                     self.comp_rel
                 };
                 self.comp_env_db += (x_db - self.comp_env_db) * a;
+                // True 6 dB soft-knee compression curve (`DSP-L6`)
+                const KNEE_DB: f32 = 6.0;
                 let over = self.comp_env_db - comp_thresh;
-                let gr_db = if over > 0.0 {
-                    -over * (1.0 - 1.0 / comp_ratio)
-                } else {
+                let slope = 1.0 - 1.0 / comp_ratio;
+                let gr_db = if over <= -KNEE_DB * 0.5 {
                     0.0
+                } else if over < KNEE_DB * 0.5 {
+                    let t = over + KNEE_DB * 0.5;
+                    -(t * t) * slope / (2.0 * KNEE_DB)
+                } else {
+                    -over * slope
                 };
-                // Subtle broadcast makeup gain
                 let makeup = (-comp_thresh * 0.15).clamp(0.0, 6.0);
                 x *= db_to_linear(gr_db + makeup);
             }
@@ -186,15 +200,19 @@ impl MicProcessor {
             *s = x;
         }
 
-        // 3. 8-Band Mic Parametric EQ + Brickwall Safety Limiter
-        self.stereo_scratch.clear();
-        for &s in samples.iter() {
-            self.stereo_scratch.push(s);
-            self.stereo_scratch.push(s);
-        }
-        self.eq.process_interleaved_stereo(&mut self.stereo_scratch);
-        for (i, s) in samples.iter_mut().enumerate() {
-            *s = self.stereo_scratch[i * 2];
+        // 3. 8-Band Mic Parametric EQ + Brickwall Safety Limiter in fixed chunks (zero reallocation, `DSP-L1`)
+        let max_chunk = self.stereo_scratch.len() / 2;
+        for chunk in samples.chunks_mut(max_chunk.max(1)) {
+            let n = chunk.len();
+            for (i, &s) in chunk.iter().enumerate() {
+                self.stereo_scratch[i * 2] = s;
+                self.stereo_scratch[i * 2 + 1] = s;
+            }
+            self.eq
+                .process_interleaved_stereo(&mut self.stereo_scratch[..n * 2]);
+            for (i, s) in chunk.iter_mut().enumerate() {
+                *s = self.stereo_scratch[i * 2];
+            }
         }
 
         self.last_vad
@@ -209,20 +227,23 @@ mod tests {
     #[test]
     fn mic_chain_scales_and_denoises_without_muting_voice() {
         let sr = 48_000.0;
-        let mut cfg = MicChainConfig::default();
-        cfg.enabled = true;
-        cfg.ai_denoise_enabled = true;
-        cfg.ai_denoise_strength = 0.85;
-        cfg.gate_enabled = false;
+        let cfg = MicChainConfig {
+            enabled: true,
+            ai_denoise_enabled: true,
+            ai_denoise_strength: 0.85,
+            gate_enabled: false,
+            ..MicChainConfig::default()
+        };
         let mut proc = MicProcessor::new(sr, cfg);
 
         // Feed multiple 480-sample voice-band frames (300Hz + 900Hz harmonic tone)
         let mut out_rms = 0.0f32;
         for blk in 0..8 {
             let mut frame = vec![0.0f32; 480];
-            for i in 0..480 {
+            for (i, sample) in frame.iter_mut().enumerate() {
                 let t = (blk * 480 + i) as f32 / sr;
-                frame[i] = 0.25 * (2.0 * PI * 300.0 * t).sin() + 0.15 * (2.0 * PI * 900.0 * t).sin();
+                *sample =
+                    0.25 * (2.0 * PI * 300.0 * t).sin() + 0.15 * (2.0 * PI * 900.0 * t).sin();
             }
             let vad = proc.process_mono(&mut frame);
             assert!(vad.is_finite() && (0.0..=1.0).contains(&vad));

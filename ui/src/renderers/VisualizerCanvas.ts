@@ -54,7 +54,7 @@ export class StudioVisualizerRenderer {
     accent: '#38bdf8',
     preTrace: 'rgba(154, 167, 184, 0.38)',
     clip: '#ef4444',
-    text: '#647285',
+    text: '#8b9bb0',
   };
 
   constructor(canvas: HTMLCanvasElement) {
@@ -86,12 +86,12 @@ export class StudioVisualizerRenderer {
   }
 
   public resize(width: number, height: number): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
     this.dpr = dpr;
     this.logicalW = width;
     this.logicalH = height;
-    const pw = Math.max(1, Math.floor(width * dpr));
-    const ph = Math.max(1, Math.floor(height * dpr));
+    const pw = Math.max(1, Math.round(width * dpr));
+    const ph = Math.max(1, Math.round(height * dpr));
     if (this.canvas.width !== pw || this.canvas.height !== ph) {
       this.canvas.width = pw;
       this.canvas.height = ph;

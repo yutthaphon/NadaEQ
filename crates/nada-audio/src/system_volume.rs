@@ -15,6 +15,8 @@ pub const NADA_VOLUME_EVENT_GUID: GUID = GUID::from_u128(0x6e616461_6571_4d53_96
 
 const ENDPOINT_HARDWARE_SUPPORT_VOLUME: u32 = 0x0000_0001;
 const VOL_EPSILON: f32 = 0.002;
+/// Tolerance for detecting external OS/hardware volume changes after quantization readback (`AUX-H7`).
+const VOL_STEP_EPSILON: f32 = 0.012;
 const NO_PENDING_VOL_SENTINEL: u32 = u32::MAX;
 
 /// Lock-free shared Windows System Volume & Mute state consumed by real-time audio threads
@@ -196,9 +198,13 @@ pub fn copy_endpoint_volume_current_thread(
         let (_, src_ep) = activate_endpoint_volume(&enumerator, Some(from_device_id))?;
         let vol = src_ep.GetMasterVolumeLevelScalar().ok()?.clamp(0.0, 1.0);
         let muted = src_ep.GetMute().ok()?.as_bool();
-        if let Some((_, dst_ep)) = activate_endpoint_volume(&enumerator, Some(to_device_id)) {
-            let _ = dst_ep.SetMasterVolumeLevelScalar(vol, &NADA_VOLUME_EVENT_GUID);
-            let _ = dst_ep.SetMute(muted, &NADA_VOLUME_EVENT_GUID);
+        let (_, dst_ep) = activate_endpoint_volume(&enumerator, Some(to_device_id))?;
+        let ok_v = dst_ep
+            .SetMasterVolumeLevelScalar(vol, &NADA_VOLUME_EVENT_GUID)
+            .is_ok();
+        let ok_m = dst_ep.SetMute(muted, &NADA_VOLUME_EVENT_GUID).is_ok();
+        if !ok_v && !ok_m {
+            return None;
         }
         Some((vol, muted))
     }
@@ -251,7 +257,7 @@ impl EndpointVolHandle {
         }
     }
 
-    fn write(&mut self, vol: f32, muted: bool) -> bool {
+    fn write_and_readback(&mut self, vol: f32, muted: bool) -> (f32, bool) {
         let clamped = vol.clamp(0.0, 1.0);
         let ok_vol = unsafe {
             self.ep
@@ -260,7 +266,7 @@ impl EndpointVolHandle {
         };
         let ok_mute = unsafe { self.ep.SetMute(muted, &NADA_VOLUME_EVENT_GUID).is_ok() };
         self.last_write_ok = ok_vol && ok_mute;
-        self.last_write_ok
+        self.read().unwrap_or((clamped, muted))
     }
 
     fn os_attenuates(&self, exclusive_active: bool) -> bool {
@@ -335,9 +341,11 @@ impl SystemVolumePoller {
                 self.last_sink_id = None;
 
                 // In PassiveMonitor, Windows Default Render Endpoint is the active physical output.
-                if routing.primary_id.is_none()
+                // Only re-open when epoch, mode, or primary_id changed (never re-activate every 20 ms, `AUX-M5`).
+                if self.primary_ep.is_none()
+                    || self.last_mode != Some(EngineMode::PassiveMonitor)
                     || self.last_primary_id != routing.primary_id
-                    || self.primary_ep.is_none()
+                    || cur_epoch != self.last_epoch
                 {
                     self.primary_ep =
                         EndpointVolHandle::open(&enumerator, routing.primary_id.as_deref());
@@ -346,16 +354,17 @@ impl SystemVolumePoller {
                 if req_vol.is_some() || req_mute.is_some() {
                     let v = req_vol.unwrap_or_else(|| shared.volume());
                     let m = req_mute.unwrap_or_else(|| shared.is_muted());
-                    if let Some(ref mut ep) = self.primary_ep {
-                        ep.write(v, m);
-                    }
-                    self.last_primary_state = Some((v, m));
-                    changed |= shared.store_observed(v, m);
+                    let actual = if let Some(ref mut ep) = self.primary_ep {
+                        ep.write_and_readback(v, m)
+                    } else {
+                        (v, m)
+                    };
+                    self.last_primary_state = Some(actual);
+                    changed |= shared.store_observed(actual.0, actual.1);
                 } else if let Some((v, m)) = self.primary_ep.as_ref().and_then(|e| e.read()) {
                     self.last_primary_state = Some((v, m));
                     changed |= shared.store_observed(v, m);
                 } else {
-                    // Handle went stale (device disconnected/reset) -> drop so next tick rebinds
                     self.primary_ep = None;
                 }
 
@@ -397,58 +406,63 @@ impl SystemVolumePoller {
                     || self.last_sink_state.is_none();
 
                 if req_vol.is_some() || req_mute.is_some() {
-                    // 1. User adjusted Master Volume/Mute from NadaEQ UI -> write to Sink + Primary + Mirrors
+                    // 1. User adjusted Master Volume/Mute from NadaEQ UI -> write & readback quantized values (`AUX-H7`)
                     let v = req_vol.unwrap_or_else(|| shared.volume());
                     let m = req_mute.unwrap_or_else(|| shared.is_muted());
-                    if let Some(ref mut ep) = self.sink_ep {
-                        ep.write(v, m);
-                    }
-                    if let Some(ref mut ep) = self.primary_ep {
-                        ep.write(v, m);
-                    }
+                    let sink_actual = self
+                        .sink_ep
+                        .as_mut()
+                        .map(|ep| ep.write_and_readback(v, m))
+                        .unwrap_or((v, m));
+                    let prim_actual = self
+                        .primary_ep
+                        .as_mut()
+                        .map(|ep| ep.write_and_readback(v, m))
+                        .unwrap_or((v, m));
                     for m_ep in &mut self.mirror_eps {
-                        m_ep.write(v, m);
+                        let _ = m_ep.write_and_readback(v, m);
                     }
-                    self.last_sink_state = Some((v, m));
-                    self.last_primary_state = Some((v, m));
+                    self.last_sink_state = Some(sink_actual);
+                    self.last_primary_state = Some(prim_actual);
                     changed |= shared.store_observed(v, m);
                 } else if is_hotplug_primary_switch {
-                    // 2. Physical primary changed via hot-plug (e.g. headphones plugged in) ->
-                    //    adopt new device's saved Windows volume onto Virtual Sink so ears stay safe!
                     let adopted = self
                         .primary_ep
                         .as_ref()
                         .and_then(|e| e.read())
                         .or_else(|| self.sink_ep.as_ref().and_then(|e| e.read()))
                         .unwrap_or((shared.volume(), shared.is_muted()));
-                    if let Some(ref mut ep) = self.sink_ep {
-                        ep.write(adopted.0, adopted.1);
-                    }
+                    let sink_actual = self
+                        .sink_ep
+                        .as_mut()
+                        .map(|ep| ep.write_and_readback(adopted.0, adopted.1))
+                        .unwrap_or(adopted);
                     for m_ep in &mut self.mirror_eps {
-                        m_ep.write(adopted.0, adopted.1);
+                        let _ = m_ep.write_and_readback(adopted.0, adopted.1);
                     }
-                    self.last_sink_state = Some(adopted);
+                    self.last_sink_state = Some(sink_actual);
                     self.last_primary_state = Some(adopted);
                     changed |= shared.store_observed(adopted.0, adopted.1);
                 } else if is_rebind {
-                    // 3. Initial bind / mode switch / post-handoff epoch -> sink is source of truth
                     let initial = self
                         .sink_ep
                         .as_ref()
                         .and_then(|e| e.read())
                         .or_else(|| self.primary_ep.as_ref().and_then(|e| e.read()))
                         .unwrap_or((shared.volume(), shared.is_muted()));
-                    if let Some(ref mut ep) = self.primary_ep {
-                        ep.write(initial.0, initial.1);
-                    }
+                    let prim_actual = self
+                        .primary_ep
+                        .as_mut()
+                        .map(|ep| ep.write_and_readback(initial.0, initial.1))
+                        .unwrap_or(initial);
                     for m_ep in &mut self.mirror_eps {
-                        m_ep.write(initial.0, initial.1);
+                        let _ = m_ep.write_and_readback(initial.0, initial.1);
                     }
                     self.last_sink_state = Some(initial);
-                    self.last_primary_state = Some(initial);
+                    self.last_primary_state = Some(prim_actual);
                     changed |= shared.store_observed(initial.0, initial.1);
                 } else {
-                    // 4. Steady-state 20ms bidirectional detection: Sink (System Taskbar/Keys) <-> Primary (HW buttons)
+                    // 4. Steady-state 20ms bidirectional detection with quantized hardware readback (`AUX-H7`)
                     let sink_now = self.sink_ep.as_ref().and_then(|e| e.read());
                     let prim_now = self.primary_ep.as_ref().and_then(|e| e.read());
 
@@ -460,35 +474,43 @@ impl SystemVolumePoller {
                     }
 
                     let sink_changed = match (sink_now, self.last_sink_state) {
-                        (Some((v, m)), Some((lv, lm))) => (v - lv).abs() > VOL_EPSILON || m != lm,
+                        (Some((v, m)), Some((lv, lm))) => {
+                            (v - lv).abs() > VOL_STEP_EPSILON || m != lm
+                        }
                         (Some(_), None) => true,
                         _ => false,
                     };
                     let prim_changed = match (prim_now, self.last_primary_state) {
-                        (Some((v, m)), Some((lv, lm))) => (v - lv).abs() > VOL_EPSILON || m != lm,
+                        (Some((v, m)), Some((lv, lm))) => {
+                            (v - lv).abs() > VOL_STEP_EPSILON || m != lm
+                        }
                         (Some(_), None) => true,
                         _ => false,
                     };
 
                     if sink_changed && let Some((v, m)) = sink_now {
-                        if let Some(ref mut ep) = self.primary_ep {
-                            ep.write(v, m);
-                        }
+                        let prim_actual = self
+                            .primary_ep
+                            .as_mut()
+                            .map(|ep| ep.write_and_readback(v, m))
+                            .unwrap_or((v, m));
                         for m_ep in &mut self.mirror_eps {
-                            m_ep.write(v, m);
+                            let _ = m_ep.write_and_readback(v, m);
                         }
                         self.last_sink_state = Some((v, m));
-                        self.last_primary_state = Some((v, m));
+                        self.last_primary_state = Some(prim_actual);
                         changed |= shared.store_observed(v, m);
                     } else if prim_changed && let Some((v, m)) = prim_now {
-                        if let Some(ref mut ep) = self.sink_ep {
-                            ep.write(v, m);
-                        }
+                        let sink_actual = self
+                            .sink_ep
+                            .as_mut()
+                            .map(|ep| ep.write_and_readback(v, m))
+                            .unwrap_or((v, m));
                         for m_ep in &mut self.mirror_eps {
-                            m_ep.write(v, m);
+                            let _ = m_ep.write_and_readback(v, m);
                         }
                         self.last_primary_state = Some((v, m));
-                        self.last_sink_state = Some((v, m));
+                        self.last_sink_state = Some(sink_actual);
                         changed |= shared.store_observed(v, m);
                     }
                 }

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Download,
   Ear,
   Moon,
@@ -70,20 +71,24 @@ export const EqStudioPanel: React.FC<Props> = ({
 }) => {
   const [selectedBandId, setSelectedBandId] = useState<number | null>(1);
   const [draggingSysVol, setDraggingSysVol] = useState<number | null>(null);
+  const isSysVolDraggingRef = useRef(false);
   const [apoModalOpen, setApoModalOpen] = useState(false);
   const [apoText, setApoText] = useState('');
   const [apoStatus, setApoStatus] = useState('');
 
-  // Resolve active target profile & setters cleanly
+  // Resolve active target profile explicitly without silent fallback to an unrelated device
   const primaryDevId =
     snapshot.active_primary_device_id ??
     snapshot.devices.find((d) => !d.is_designated_sink)?.device_id ??
     Object.keys(config.devices)[0] ??
     '';
 
+  const resolvedDeviceId =
+    editTarget.kind === 'device' ? editTarget.id || primaryDevId : primaryDevId;
+
   const activeDeviceProfile: DeviceProfile | null =
     editTarget.kind === 'device'
-      ? config.devices[editTarget.id] ?? config.devices[primaryDevId] ?? null
+      ? config.devices[resolvedDeviceId] ?? null
       : config.devices[primaryDevId] ?? null;
 
   const activeAppRule: AppRule | null =
@@ -92,6 +97,10 @@ export const EqStudioPanel: React.FC<Props> = ({
         snapshot.active_apps.find((a) => a.exe_name.toLowerCase() === editTarget.exeKey)?.rule ??
         null
       : null;
+
+  const targetMissing =
+    (editTarget.kind === 'device' && resolvedDeviceId !== '' && activeDeviceProfile === null) ||
+    (editTarget.kind === 'app' && activeAppRule === null);
 
   const isAppMode = editTarget.kind === 'app' && activeAppRule !== null;
 
@@ -126,6 +135,7 @@ export const EqStudioPanel: React.FC<Props> = ({
     : config.master_autoeq;
 
   const pushEq = (nextEq: EqProfile) => {
+    if (targetMissing) return;
     if (isAppMode && activeAppRule) {
       onUpdateAppRule({
         ...activeAppRule,
@@ -140,6 +150,7 @@ export const EqStudioPanel: React.FC<Props> = ({
   };
 
   const pushSlot = (slot: AbSlot) => {
+    if (targetMissing) return;
     if (isAppMode && activeAppRule) {
       onUpdateAppRule({ ...activeAppRule, active_slot: slot });
     } else if (activeDeviceProfile) {
@@ -148,6 +159,7 @@ export const EqStudioPanel: React.FC<Props> = ({
   };
 
   const pushAutoEq = (next: AutoEqRealtimeConfig) => {
+    if (targetMissing) return;
     if (isAppMode && activeAppRule) {
       onUpdateAppRule({ ...activeAppRule, autoeq: next });
     } else {
@@ -169,6 +181,27 @@ export const EqStudioPanel: React.FC<Props> = ({
 
   const selectedBand = currentEq.bands.find((b) => b.id === selectedBandId) ?? currentEq.bands[0] ?? null;
 
+  const handleAddBand = () => {
+    if (targetMissing || currentEq.bands.length >= 24) return;
+    const nextId = currentEq.bands.reduce((m, b) => Math.max(m, b.id), 0) + 1;
+    pushEq({
+      ...currentEq,
+      bands: [
+        ...currentEq.bands,
+        {
+          id: nextId,
+          enabled: true,
+          filter_type: 'peaking',
+          freq_hz: 1000,
+          gain_db: 0,
+          q: 1.4,
+          slope: 'db12',
+        },
+      ],
+    });
+    setSelectedBandId(nextId);
+  };
+
   const handleExportApo = async () => {
     try {
       const txt = await exportApoTxt(currentEq);
@@ -181,15 +214,33 @@ export const EqStudioPanel: React.FC<Props> = ({
   };
 
   const handleImportApo = async () => {
+    if (targetMissing) return;
+    // Pin target & slot BEFORE await so switching tabs/targets mid-parse cannot write to the wrong profile
+    const pinnedApp = isAppMode ? activeAppRule : null;
+    const pinnedDev = !isAppMode ? activeDeviceProfile : null;
+    const pinnedSlot = currentSlot;
+    const applyPinned = (imported: EqProfile) => {
+      if (pinnedApp) {
+        onUpdateAppRule({
+          ...pinnedApp,
+          ...(pinnedSlot === 'a' ? { eq_a: imported } : { eq_b: imported }),
+        });
+      } else if (pinnedDev) {
+        onUpdateDeviceProfile({
+          ...pinnedDev,
+          ...(pinnedSlot === 'a' ? { master_eq_a: imported } : { master_eq_b: imported }),
+        });
+      }
+    };
     try {
       const parsed = await importApoTxt('Imported APO', apoText);
-      pushEq(parsed);
+      applyPinned(parsed);
       setApoStatus(`Imported ${parsed.bands.length} bands successfully!`);
     } catch {
       // Try Squig.link CSV curve fitting automatically if not APO format
       try {
         const fitted = await fitFrCsvToHarman('Fitted Harman CSV', apoText, 0, 0);
-        pushEq(fitted);
+        applyPinned(fitted);
         setApoStatus('Fitted raw Frequency Response CSV to Harman target (10 bands)!');
       } catch (err) {
         setApoStatus(`Parse failed: ${String(err)}`);
@@ -201,6 +252,37 @@ export const EqStudioPanel: React.FC<Props> = ({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {/* Main EQ Graph Rack */}
       <section className="rack-panel">
+        {targetMissing && (
+          <div
+            role="alert"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              marginBottom: 10,
+              padding: '8px 12px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'rgba(245, 158, 11, 0.12)',
+              border: '1px solid rgba(245, 158, 11, 0.45)',
+              color: '#fde68a',
+              fontSize: 12,
+            }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <AlertTriangle size={14} style={{ color: '#fbbf24' }} />
+              อุปกรณ์หรือแอปที่เลือกไว้ไม่พบในระบบแล้ว (หยุดการแก้ไขเพื่อป้องกันการเขียนทับโปรไฟล์อื่น)
+            </span>
+            {primaryDevId && (
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={() => onSelectTarget({ kind: 'device', id: primaryDevId })}
+              >
+                Switch to Primary
+              </button>
+            )}
+          </div>
+        )}
         <div className="panel-header" style={{ flexWrap: 'wrap' }}>
           <div className="panel-title-group" style={{ flexWrap: 'wrap' }}>
             <h2 className="panel-title">EQ Studio</h2>
@@ -323,6 +405,7 @@ export const EqStudioPanel: React.FC<Props> = ({
               onChangeProfile={pushEq}
               frameRef={frameRef}
               autoEqEnabled={currentAutoEq.enabled}
+              disabled={targetMissing}
             />
 
             {/* Selected Band Precision Inspector */}
@@ -474,47 +557,66 @@ export const EqStudioPanel: React.FC<Props> = ({
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button
                       className={`btn btn-sm btn-warn ${currentEq.solo_band_id === selectedBand.id ? 'active' : ''}`}
-                      onMouseDown={() => pushEq({ ...currentEq, solo_band_id: selectedBand.id })}
-                      onMouseUp={() => pushEq({ ...currentEq, solo_band_id: null })}
-                      onMouseLeave={() => {
+                      disabled={targetMissing}
+                      aria-pressed={currentEq.solo_band_id === selectedBand.id}
+                      aria-label={`Hold to solo Band ${selectedBand.id}`}
+                      onPointerDown={(e) => {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        pushEq({ ...currentEq, solo_band_id: selectedBand.id });
+                      }}
+                      onPointerUp={() => {
                         if (currentEq.solo_band_id === selectedBand.id) {
                           pushEq({ ...currentEq, solo_band_id: null });
                         }
                       }}
-                      title="กดค้างเพื่อฟังเฉพาะความถี่ย่านนี้ (Band Solo)"
+                      onPointerCancel={() => {
+                        if (currentEq.solo_band_id === selectedBand.id) {
+                          pushEq({ ...currentEq, solo_band_id: null });
+                        }
+                      }}
+                      onLostPointerCapture={() => {
+                        if (currentEq.solo_band_id === selectedBand.id) {
+                          pushEq({ ...currentEq, solo_band_id: null });
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+                          e.preventDefault();
+                          pushEq({ ...currentEq, solo_band_id: selectedBand.id });
+                        }
+                      }}
+                      onKeyUp={(e) => {
+                        if (e.key === ' ' || e.key === 'Enter') {
+                          e.preventDefault();
+                          pushEq({ ...currentEq, solo_band_id: null });
+                        }
+                      }}
+                      onBlur={() => {
+                        if (currentEq.solo_band_id === selectedBand.id) {
+                          pushEq({ ...currentEq, solo_band_id: null });
+                        }
+                      }}
+                      title="กดค้าง (เมาส์หรือ Space/Enter) เพื่อฟังเฉพาะความถี่ย่านนี้ (Band Solo)"
                     >
                       Hold Solo
                     </button>
                     <button
                       className="btn btn-sm"
-                      onClick={() => {
-                        const nextId = currentEq.bands.reduce((m, b) => Math.max(m, b.id), 0) + 1;
-                        if (currentEq.bands.length >= 24) return;
-                        pushEq({
-                          ...currentEq,
-                          bands: [
-                            ...currentEq.bands,
-                            {
-                              id: nextId,
-                              enabled: true,
-                              filter_type: 'peaking',
-                              freq_hz: 1000,
-                              gain_db: 0,
-                              q: 1.4,
-                              slope: 'db12',
-                            },
-                          ],
-                        });
-                        setSelectedBandId(nextId);
-                      }}
+                      disabled={targetMissing || currentEq.bands.length >= 24}
+                      aria-label="Add Parametric EQ Band"
+                      onClick={handleAddBand}
                     >
                       <Plus size={11} /> Add
                     </button>
                     <button
                       className="btn btn-sm btn-danger"
+                      disabled={targetMissing}
+                      aria-label={`Delete Band ${selectedBand.id}`}
                       onClick={() => {
                         pushEq({
                           ...currentEq,
+                          solo_band_id:
+                            currentEq.solo_band_id === selectedBand.id ? null : currentEq.solo_band_id,
                           bands: currentEq.bands.filter((b) => b.id !== selectedBand.id),
                         });
                         setSelectedBandId(null);
@@ -525,7 +627,17 @@ export const EqStudioPanel: React.FC<Props> = ({
                   </div>
                 </>
               ) : (
-                <span className="panel-subtitle">คลิกบนกราฟเพื่อเพิ่มจุด EQ แรก</span>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 8 }}>
+                  <span className="panel-subtitle">คลิกบนกราฟหรือกดปุ่ม Add Band เพื่อเพิ่มจุด EQ แรก</span>
+                  <button
+                    className="btn btn-sm btn-primary"
+                    disabled={targetMissing}
+                    aria-label="Add Parametric EQ Band"
+                    onClick={handleAddBand}
+                  >
+                    <Plus size={11} /> Add Band
+                  </button>
+                </div>
               )}
             </div>
           </>
@@ -576,11 +688,13 @@ export const EqStudioPanel: React.FC<Props> = ({
             <span className="panel-subtitle">Preamp</span>
             <input
               type="range"
+              aria-label="EQ Preamp Gain in dB"
               className="studio-slider"
               style={{ width: 120 }}
               min={-18}
               max={12}
               step={0.5}
+              disabled={targetMissing}
               value={currentEq.preamp_db}
               onChange={(e) => pushEq({ ...currentEq, preamp_db: parseFloat(e.target.value) })}
             />
@@ -811,6 +925,8 @@ export const EqStudioPanel: React.FC<Props> = ({
                 <button
                   className={`btn btn-sm ${systemMuted || (draggingSysVol ?? systemVolume) <= 0.001 ? 'btn-danger active' : ''}`}
                   style={{ padding: '4px 6px' }}
+                  aria-label={systemMuted ? 'Unmute System Master' : 'Mute System Master'}
+                  aria-pressed={systemMuted}
                   onClick={() => onSetMasterMute(!systemMuted)}
                 >
                   {systemMuted || (draggingSysVol ?? systemVolume) <= 0.001 ? (
@@ -822,20 +938,36 @@ export const EqStudioPanel: React.FC<Props> = ({
                 <span style={{ fontSize: 11, whiteSpace: 'nowrap' }}>System Master</span>
                 <input
                   type="range"
+                  aria-label="System Master Volume"
                   className="studio-slider"
                   style={{ flex: 1 }}
                   min={0}
                   max={1}
                   step={0.01}
                   value={draggingSysVol ?? systemVolume}
-                  onPointerDown={() => setDraggingSysVol(systemVolume)}
+                  onPointerDown={() => {
+                    isSysVolDraggingRef.current = true;
+                    setDraggingSysVol(systemVolume);
+                  }}
                   onChange={(e) => {
                     const v = parseFloat(e.target.value);
-                    setDraggingSysVol(v);
+                    if (isSysVolDraggingRef.current) {
+                      setDraggingSysVol(v);
+                    }
                     onSetMasterVolume(v);
                   }}
-                  onPointerUp={() => setDraggingSysVol(null)}
-                  onBlur={() => setDraggingSysVol(null)}
+                  onPointerUp={() => {
+                    isSysVolDraggingRef.current = false;
+                    setDraggingSysVol(null);
+                  }}
+                  onPointerCancel={() => {
+                    isSysVolDraggingRef.current = false;
+                    setDraggingSysVol(null);
+                  }}
+                  onBlur={() => {
+                    isSysVolDraggingRef.current = false;
+                    setDraggingSysVol(null);
+                  }}
                 />
                 <span
                   className="mono"

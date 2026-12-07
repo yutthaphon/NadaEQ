@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager, State, ipc::Response};
 use tauri_plugin_autostart::ManagerExt;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MAX_EVAL_FREQS: usize = 2048;
 
 #[derive(serde::Serialize)]
 pub struct AppAboutInfo {
@@ -126,7 +127,12 @@ pub fn set_global_bypass(state: State<'_, AppState>, bypass: bool) -> GlobalConf
 
 #[tauri::command]
 pub fn set_system_master_volume(state: State<'_, AppState>, volume: f32) -> EngineSnapshot {
-    state.engine.set_system_volume(volume)
+    let safe_vol = if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    state.engine.set_system_volume(safe_vol)
 }
 
 #[tauri::command]
@@ -147,26 +153,33 @@ pub fn set_device_priority(
 #[tauri::command]
 pub fn update_device_profile(
     state: State<'_, AppState>,
-    profile: DeviceProfile,
+    mut profile: DeviceProfile,
 ) -> GlobalConfig {
+    profile.sanitize();
     state.engine.update_config(|cfg| {
-        cfg.devices.insert(profile.device_id.clone(), profile);
+        if !profile.device_id.trim().is_empty() {
+            cfg.devices.insert(profile.device_id.clone(), profile);
+        }
     })
 }
 
 #[tauri::command]
-pub fn update_app_rule(state: State<'_, AppState>, rule: AppRule) -> GlobalConfig {
+pub fn update_app_rule(state: State<'_, AppState>, mut rule: AppRule) -> GlobalConfig {
+    rule.sanitize();
     let key = rule.exe_name.to_ascii_lowercase();
     state.engine.update_config(|cfg| {
-        cfg.app_rules.insert(key, rule);
+        if !key.trim().is_empty() {
+            cfg.app_rules.insert(key, rule);
+        }
     })
 }
 
 #[tauri::command]
 pub fn update_master_autoeq(
     state: State<'_, AppState>,
-    autoeq: AutoEqRealtimeConfig,
+    mut autoeq: AutoEqRealtimeConfig,
 ) -> GlobalConfig {
+    autoeq.sanitize();
     state.engine.update_config(|cfg| cfg.master_autoeq = autoeq)
 }
 
@@ -176,22 +189,28 @@ pub fn commit_learned_reference(state: State<'_, AppState>) -> GlobalConfig {
 }
 
 #[tauri::command]
-pub fn update_mic_config(state: State<'_, AppState>, mic: MicChainConfig) -> GlobalConfig {
+pub fn update_mic_config(state: State<'_, AppState>, mut mic: MicChainConfig) -> GlobalConfig {
+    mic.sanitize();
     state.engine.update_mic_config(mic)
 }
 
 #[tauri::command]
 pub fn search_headphone_catalog(query: String) -> Vec<HeadphoneEntry> {
-    headphone_db::search_headphones(&query)
+    let bounded: String = query.chars().take(128).collect();
+    headphone_db::search_headphones(&bounded)
 }
 
 #[tauri::command]
 pub fn import_apo_txt(name: String, text: String) -> Result<EqProfile, String> {
-    apo_parser::parse_apo_txt(name, &text).map_err(|e| e.to_string())
+    let safe_name: String = name.chars().take(128).collect();
+    let mut prof = apo_parser::parse_apo_txt(safe_name, &text).map_err(|e| e.to_string())?;
+    prof.sanitize();
+    Ok(prof)
 }
 
 #[tauri::command]
-pub fn export_apo_txt(profile: EqProfile) -> String {
+pub fn export_apo_txt(mut profile: EqProfile) -> String {
+    profile.sanitize();
     apo_parser::export_apo_txt(&profile)
 }
 
@@ -202,12 +221,34 @@ pub fn fit_fr_csv_to_harman(
     bass_offset_db: f32,
     treble_offset_db: f32,
 ) -> Result<EqProfile, String> {
-    apo_parser::fit_fr_measurement_to_harman(name, &csv, bass_offset_db, treble_offset_db)
-        .map_err(|e| e.to_string())
+    let safe_name: String = name.chars().take(128).collect();
+    let bass = if bass_offset_db.is_finite() {
+        bass_offset_db.clamp(-12.0, 12.0)
+    } else {
+        0.0
+    };
+    let treble = if treble_offset_db.is_finite() {
+        treble_offset_db.clamp(-12.0, 12.0)
+    } else {
+        0.0
+    };
+    let mut prof = apo_parser::fit_fr_measurement_to_harman(safe_name, &csv, bass, treble)
+        .map_err(|e| e.to_string())?;
+    prof.sanitize();
+    Ok(prof)
 }
 
 #[tauri::command]
-pub fn eval_eq_response(profile: EqProfile, freqs_hz: Vec<f32>) -> Vec<f32> {
+pub fn eval_eq_response(mut profile: EqProfile, mut freqs_hz: Vec<f32>) -> Vec<f32> {
+    profile.sanitize();
+    freqs_hz.truncate(MAX_EVAL_FREQS);
+    for f in &mut freqs_hz {
+        if !f.is_finite() {
+            *f = 1000.0;
+        } else {
+            *f = f.clamp(10.0, 24_000.0);
+        }
+    }
     let mut out = vec![0.0f32; freqs_hz.len()];
     eval_profile_response_db(&profile, &freqs_hz, nada_dsp::DEFAULT_SAMPLE_RATE, &mut out);
     out
@@ -221,31 +262,60 @@ pub fn update_global_settings(
     destroy_webview_on_close: bool,
     start_with_windows: bool,
     start_minimized: bool,
-    hearing_safety: HearingSafetyConfig,
+    mut hearing_safety: HearingSafetyConfig,
     hotkeys_cfg: Option<HotkeyConfig>,
     hotkeys: Option<HotkeyConfig>,
 ) -> GlobalConfig {
-    let hk = hotkeys.or(hotkeys_cfg);
+    hearing_safety.sanitize();
+    let prev_cfg = state.engine.config();
+    let mut new_hk_opt = hotkeys.or(hotkeys_cfg);
+    if let Some(ref mut hk) = new_hk_opt {
+        hk.sanitize();
+    }
+
+    let mut warnings: Vec<String> = Vec::new();
+    let mut final_start_with_windows = start_with_windows;
+
+    // Apply Windows Startup autolaunch BEFORE committing config so failures are accurately reported (`CT-M6`, `UI-M12`)
+    if start_with_windows != prev_cfg.start_with_windows {
+        let al = app.autolaunch();
+        let res = if start_with_windows {
+            al.enable()
+        } else {
+            al.disable()
+        };
+        if let Err(e) = res {
+            log::warn!("Autostart registration failed: {e}");
+            warnings.push(format!("Autostart setting could not be updated: {e}"));
+            final_start_with_windows = prev_cfg.start_with_windows;
+        }
+    }
+
+    // Re-register global hotkeys ONLY when hotkeys actually changed (`CT-M7`: dragging hearing sliders won't unregister shortcuts!)
+    let hk_changed = new_hk_opt
+        .as_ref()
+        .is_some_and(|nhk| *nhk != prev_cfg.hotkeys);
+    if hk_changed && let Some(ref nhk) = new_hk_opt {
+        let hk_warns = hotkeys::apply_hotkeys(&app, nhk);
+        warnings.extend(hk_warns);
+    }
+
     let updated = state.engine.update_config(|cfg| {
         cfg.destroy_webview_on_close = destroy_webview_on_close;
-        cfg.start_with_windows = start_with_windows;
+        cfg.start_with_windows = final_start_with_windows;
         cfg.start_minimized = start_minimized;
         cfg.hearing_safety = hearing_safety;
-        if let Some(new_hk) = hk {
+        if let Some(new_hk) = new_hk_opt {
             cfg.hotkeys = new_hk;
         }
     });
 
-    // Apply Windows Startup autolaunch registration safely
-    let al = app.autolaunch();
-    if updated.start_with_windows {
-        let _ = al.enable();
+    if warnings.is_empty() {
+        state.engine.set_warning(None);
     } else {
-        let _ = al.disable();
+        state.engine.set_warning(Some(warnings.join("; ")));
     }
 
-    // Re-register global hotkeys conflict-safely
-    hotkeys::apply_hotkeys(&app, &updated.hotkeys);
     updated
 }
 
@@ -264,8 +334,6 @@ pub fn set_rta_active(state: State<'_, AppState>, active: bool) {
     state.engine.set_rta_active(active);
 }
 
-/// Immediately collapse Studio window to Zero-WebView Tray (`0 MB` WebView2 RAM) while keeping
-/// the pure-Rust audio DSP engine & System Tray active.
 #[tauri::command]
 pub fn minimize_to_tray(app: AppHandle, state: State<'_, AppState>) {
     state.engine.set_visualizer_active(false);
@@ -285,9 +353,6 @@ pub fn set_test_signal(state: State<'_, AppState>, enabled: bool) -> bool {
     state.engine.set_test_signal(enabled)
 }
 
-/// 1-Click WHQL Virtual Audio Driver (VB-Audio Virtual Cable) installer with UAC elevation.
-/// Auto-assigns the newly active `CABLE Input` endpoint as `virtual_sink_id` and returns
-/// the refreshed `EngineSnapshot`.
 #[tauri::command]
 pub async fn install_virtual_driver(
     state: State<'_, AppState>,
@@ -301,7 +366,6 @@ pub async fn install_virtual_driver(
             cfg.virtual_sink_name = Some(sink_name.clone());
             cfg.device_priority.retain(|id| id != &sink_id);
         });
-        // Give coordinator loop 1 scan tick (600ms) to refresh WASAPI endpoint snapshot
         std::thread::sleep(std::time::Duration::from_millis(650));
         Ok(engine.snapshot())
     })
@@ -314,8 +378,12 @@ pub fn update_pro_audio_settings(
     state: State<'_, AppState>,
     resampler_quality: ResamplerQuality,
     foreground_autoswitch_enabled: bool,
-    foreground_rules: Vec<AutoSwitchRule>,
+    mut foreground_rules: Vec<AutoSwitchRule>,
 ) -> GlobalConfig {
+    foreground_rules.truncate(nada_core::MAX_FOREGROUND_RULES);
+    for r in &mut foreground_rules {
+        r.sanitize();
+    }
     state.engine.update_config(|cfg| {
         cfg.resampler_quality = resampler_quality;
         cfg.foreground_autoswitch_enabled = foreground_autoswitch_enabled;
@@ -325,11 +393,17 @@ pub fn update_pro_audio_settings(
 
 #[tauri::command]
 pub fn inspect_hrtf_file(path: String) -> Result<String, String> {
-    let summary = inspect_custom_hrtf_file(Path::new(&path), 48_000)?;
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.len() > nada_core::MAX_PATH_CHARS {
+        return Err("Invalid HRTF file path".into());
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err("Network UNC paths are blocked for local HRTF assets".into());
+    }
+    let summary = inspect_custom_hrtf_file(Path::new(trimmed), 48_000)?;
     Ok(summary.description)
 }
 
-/// Zero-JSON raw binary Little-Endian visualizer frame (`NadaVisFrame`).
 #[tauri::command]
 pub fn get_visualizer_binary(state: State<'_, AppState>) -> Response {
     Response::new(state.engine.encode_visualizer_binary())

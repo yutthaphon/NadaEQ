@@ -250,6 +250,7 @@ export interface HotkeyConfig {
 }
 
 export interface GlobalConfig {
+  schema_version?: number;
   engine_mode: EngineMode;
   virtual_sink_id: string | null;
   virtual_sink_name: string | null;
@@ -314,6 +315,8 @@ export interface EngineSnapshot {
   active_autoswitch_rule?: string | null;
   system_volume?: number;
   system_muted?: boolean;
+  config_rev?: number;
+  last_warning?: string | null;
   status_message: string;
 }
 
@@ -383,6 +386,10 @@ export function decodeBinaryVisFrame(buffer: ArrayBuffer): DecodedVisFrame | nul
   const autoeqBands = dv.getUint16(28, true);
   const appCount = dv.getUint16(30, true);
   const wfSeq = dv.getUint32(32, true);
+
+  const totalFloats = fftBins * 3 + scopeLen * 2 + WF_HISTORY * 4 + autoeqBands + appCount * 4;
+  const requiredBytes = 36 + totalFloats * 4;
+  if (buffer.byteLength < requiredBytes) return null;
 
   let offset = 36;
   const take = (count: number) => {

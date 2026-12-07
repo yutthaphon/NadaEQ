@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 pub const MAX_PARAMETRIC_BANDS: usize = 24;
+pub const MAX_FOREGROUND_RULES: usize = 128;
+pub const MAX_NAME_CHARS: usize = 512;
+pub const MAX_PATH_CHARS: usize = 1024;
 pub const AUTOEQ_RT_BAND_COUNT: usize = 12;
 pub const AUTOEQ_RT_FREQS: [f32; AUTOEQ_RT_BAND_COUNT] = [
     40.0, 80.0, 160.0, 315.0, 630.0, 1250.0, 2500.0, 5000.0, 8000.0, 11000.0, 14000.0, 17500.0,
@@ -60,6 +64,7 @@ impl FilterSlope {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EqBand {
     pub id: u32,
     pub enabled: bool,
@@ -68,6 +73,12 @@ pub struct EqBand {
     pub gain_db: f32,
     pub q: f32,
     pub slope: FilterSlope,
+}
+
+impl Default for EqBand {
+    fn default() -> Self {
+        Self::peaking(1, 1000.0, 0.0, 1.0)
+    }
 }
 
 impl EqBand {
@@ -100,6 +111,7 @@ pub enum AbSlot {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EqProfile {
     pub name: String,
     pub mode: EqMode,
@@ -176,6 +188,7 @@ pub enum ResponseSpeed {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AutoEqRealtimeConfig {
     pub enabled: bool,
     pub target_style: TargetToneStyle,
@@ -213,6 +226,7 @@ pub enum CrossfeedLevel {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ComfortConfig {
     pub night_mode_enabled: bool,
     pub night_target_lufs: f32,
@@ -305,6 +319,7 @@ impl Default for FxRackConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ConvolutionConfig {
     pub enabled: bool,
     pub preset_id: Option<String>,
@@ -334,6 +349,7 @@ pub enum OutputTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppRule {
     pub exe_name: String,
     pub display_name: String,
@@ -355,6 +371,12 @@ pub struct AppRule {
     /// Ducks vocal frequencies (315Hz-4kHz) when an unmask source is speaking
     pub unmask_receive: bool,
     pub unmask_strength: f32,
+}
+
+impl Default for AppRule {
+    fn default() -> Self {
+        Self::new("unknown.exe", "Unknown App")
+    }
 }
 
 impl AppRule {
@@ -483,6 +505,7 @@ impl Default for AutoSwitchRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DeviceProfile {
     pub device_id: String,
     pub friendly_name: String,
@@ -507,6 +530,12 @@ pub struct DeviceProfile {
     /// Pure Direct Bit-Perfect bypass: skips all DSP coloration & sends untouched audio to DAC
     #[serde(default)]
     pub bit_perfect_bypass: bool,
+}
+
+impl Default for DeviceProfile {
+    fn default() -> Self {
+        Self::new("", "Audio Device")
+    }
 }
 
 impl DeviceProfile {
@@ -547,6 +576,7 @@ impl DeviceProfile {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MicChainConfig {
     pub enabled: bool,
     pub input_device_id: Option<String>,
@@ -626,6 +656,7 @@ pub enum EngineMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HearingSafetyConfig {
     pub enabled: bool,
     /// Reference SPL assumed at 0 dBFS playback (typical headphones ~100 dB SPL)
@@ -648,6 +679,7 @@ impl Default for HearingSafetyConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HotkeyConfig {
     pub toggle_master_bypass: String,
     pub toggle_night_mode: String,
@@ -666,8 +698,15 @@ impl Default for HotkeyConfig {
     }
 }
 
+fn default_schema_version() -> u32 {
+    CURRENT_SCHEMA_VERSION
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GlobalConfig {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub engine_mode: EngineMode,
     /// Designated Virtual Playback Sink ID (protected by Anti-Loop Guard)
     pub virtual_sink_id: Option<String>,
@@ -698,6 +737,7 @@ pub struct GlobalConfig {
 impl Default for GlobalConfig {
     fn default() -> Self {
         Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
             engine_mode: EngineMode::PassiveMonitor,
             virtual_sink_id: None,
             virtual_sink_name: None,
@@ -779,5 +819,311 @@ pub struct EngineSnapshot {
     pub system_volume: f32,
     #[serde(default)]
     pub system_muted: bool,
+    #[serde(default)]
+    pub config_rev: u64,
+    #[serde(default)]
+    pub last_warning: Option<String>,
     pub status_message: String,
+}
+
+#[inline]
+fn sanitize_f32(v: f32, default: f32, min: f32, max: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(min, max)
+    } else {
+        default.clamp(min, max)
+    }
+}
+
+fn sanitize_str(s: &mut String, max_chars: usize) {
+    if s.chars().count() > max_chars {
+        *s = s.chars().take(max_chars).collect();
+    }
+}
+
+/// Sanitize an optional local file path, trimming whitespace, capping length, and rejecting UNC paths.
+pub fn sanitize_local_asset_path(opt: &mut Option<String>) {
+    if let Some(raw) = opt.as_mut() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with(r"\\")
+            || trimmed.starts_with("//")
+            || trimmed.contains('\0')
+        {
+            *opt = None;
+            return;
+        }
+        let mut s = trimmed.to_string();
+        sanitize_str(&mut s, MAX_PATH_CHARS);
+        *raw = s;
+    }
+}
+
+impl EqBand {
+    pub fn sanitize(&mut self) {
+        self.freq_hz = sanitize_f32(self.freq_hz, 1000.0, 10.0, 24_000.0);
+        self.gain_db = sanitize_f32(self.gain_db, 0.0, -24.0, 24.0);
+        self.q = sanitize_f32(self.q, 0.707, 0.1, 24.0);
+    }
+}
+
+impl EqProfile {
+    pub fn sanitize(&mut self) {
+        sanitize_str(&mut self.name, MAX_NAME_CHARS);
+        self.preamp_db = sanitize_f32(self.preamp_db, 0.0, -24.0, 24.0);
+        self.limiter_ceiling_db = sanitize_f32(self.limiter_ceiling_db, -0.1, -12.0, -0.05);
+        self.bands.truncate(MAX_PARAMETRIC_BANDS);
+        let mut seen_ids = std::collections::HashSet::with_capacity(self.bands.len());
+        let mut next_id = self
+            .bands
+            .iter()
+            .map(|b| b.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        for band in &mut self.bands {
+            band.sanitize();
+            if band.id == 0 || !seen_ids.insert(band.id) {
+                while !seen_ids.insert(next_id) {
+                    next_id = next_id.saturating_add(1);
+                }
+                band.id = next_id;
+                next_id = next_id.saturating_add(1);
+            }
+        }
+        if let Some(solo) = self.solo_band_id
+            && !self.bands.iter().any(|b| b.id == solo)
+        {
+            self.solo_band_id = None;
+        }
+        for g in &mut self.graphic10_gains {
+            *g = sanitize_f32(*g, 0.0, -24.0, 24.0);
+        }
+        for g in &mut self.graphic31_gains {
+            *g = sanitize_f32(*g, 0.0, -24.0, 24.0);
+        }
+    }
+}
+
+impl AutoEqRealtimeConfig {
+    pub fn sanitize(&mut self) {
+        self.intensity = sanitize_f32(self.intensity, 0.55, 0.0, 1.0);
+        self.silence_threshold_dbfs = sanitize_f32(self.silence_threshold_dbfs, -52.0, -90.0, -10.0);
+        for v in &mut self.custom_reference_db {
+            *v = sanitize_f32(*v, 0.0, -24.0, 24.0);
+        }
+    }
+}
+
+impl ComfortConfig {
+    pub fn sanitize(&mut self) {
+        self.night_target_lufs = sanitize_f32(self.night_target_lufs, -18.0, -30.0, -8.0);
+        self.night_strength = sanitize_f32(self.night_strength, 0.65, 0.0, 1.0);
+        self.dynamic_loudness_ref_volume =
+            sanitize_f32(self.dynamic_loudness_ref_volume, 0.8, 0.2, 1.0);
+        self.stereo_balance = sanitize_f32(self.stereo_balance, 0.0, -1.0, 1.0);
+    }
+}
+
+impl FxRackConfig {
+    pub fn sanitize(&mut self) {
+        self.bass_freq_hz = sanitize_f32(self.bass_freq_hz, 75.0, 40.0, 120.0);
+        self.bass_boost = sanitize_f32(self.bass_boost, 0.0, 0.0, 1.0);
+        self.clarity_amount = sanitize_f32(self.clarity_amount, 0.0, 0.0, 1.0);
+        self.ambience_amount = sanitize_f32(self.ambience_amount, 0.0, 0.0, 1.0);
+        self.stereo_width = sanitize_f32(self.stereo_width, 1.0, 0.0, 2.0);
+        self.haas_delay_ms = sanitize_f32(self.haas_delay_ms, 0.0, 0.0, 15.0);
+        self.tube_drive = sanitize_f32(self.tube_drive, 0.0, 0.0, 1.0);
+        self.analog_warmth = sanitize_f32(self.analog_warmth, 0.25, 0.0, 1.0);
+        self.dynamic_punch = sanitize_f32(self.dynamic_punch, 0.0, 0.0, 1.0);
+        self.reverb_room_size = sanitize_f32(self.reverb_room_size, 0.45, 0.0, 1.0);
+        self.reverb_mix = sanitize_f32(self.reverb_mix, 0.18, 0.0, 1.0);
+    }
+}
+
+impl BinauralConfig {
+    pub fn sanitize(&mut self) {
+        self.head_width_cm = sanitize_f32(self.head_width_cm, 15.2, 12.0, 22.0);
+        self.pinna_cue_strength = sanitize_f32(self.pinna_cue_strength, 1.0, 0.0, 1.5);
+        self.room_ambience = sanitize_f32(self.room_ambience, 0.25, 0.0, 1.0);
+        self.lfe_gain_db = sanitize_f32(self.lfe_gain_db, 0.0, -12.0, 12.0);
+        sanitize_local_asset_path(&mut self.sofa_file_path);
+    }
+}
+
+impl ConvolutionConfig {
+    pub fn sanitize(&mut self) {
+        if let Some(ref mut id) = self.preset_id {
+            let trimmed = id.trim().to_string();
+            if trimmed.is_empty() {
+                self.preset_id = None;
+            } else {
+                *id = trimmed;
+                sanitize_str(id, 128);
+            }
+        }
+        sanitize_local_asset_path(&mut self.file_path);
+        self.wet_mix = sanitize_f32(self.wet_mix, 0.35, 0.0, 1.0);
+        self.preamp_db = sanitize_f32(self.preamp_db, 0.0, -24.0, 24.0);
+    }
+}
+
+impl AppRule {
+    pub fn sanitize(&mut self) {
+        sanitize_str(&mut self.exe_name, MAX_NAME_CHARS);
+        sanitize_str(&mut self.display_name, MAX_NAME_CHARS);
+        self.volume = sanitize_f32(self.volume, 1.0, 0.0, 1.5);
+        self.pan = sanitize_f32(self.pan, 0.0, -1.0, 1.0);
+        self.eq_a.sanitize();
+        self.eq_b.sanitize();
+        self.autoeq.sanitize();
+        self.fx_rack.sanitize();
+        self.unmask_strength = sanitize_f32(self.unmask_strength, 0.65, 0.0, 1.0);
+    }
+}
+
+impl DeviceProfile {
+    pub fn sanitize(&mut self) {
+        sanitize_str(&mut self.device_id, MAX_NAME_CHARS);
+        sanitize_str(&mut self.friendly_name, MAX_NAME_CHARS);
+        self.delay_ms = sanitize_f32(self.delay_ms, 0.0, 0.0, 500.0);
+        self.volume = sanitize_f32(self.volume, 1.0, 0.0, 1.5);
+        if let Some(ref mut model) = self.headphone_autoeq_model {
+            sanitize_str(model, MAX_NAME_CHARS);
+        }
+        self.master_eq_a.sanitize();
+        self.master_eq_b.sanitize();
+        self.comfort.sanitize();
+        self.fx_rack.sanitize();
+        self.binaural.sanitize();
+        self.convolution.sanitize();
+    }
+}
+
+impl MicChainConfig {
+    pub fn sanitize(&mut self) {
+        self.input_gain_db = sanitize_f32(self.input_gain_db, 0.0, -24.0, 24.0);
+        self.rumble_hpf_hz = sanitize_f32(self.rumble_hpf_hz, 80.0, 20.0, 300.0);
+        self.ai_denoise_strength = sanitize_f32(self.ai_denoise_strength, 0.85, 0.0, 1.0);
+        self.gate_threshold_db = sanitize_f32(self.gate_threshold_db, -45.0, -80.0, -6.0);
+        self.compressor_threshold_db = sanitize_f32(self.compressor_threshold_db, -18.0, -40.0, -2.0);
+        self.compressor_ratio = sanitize_f32(self.compressor_ratio, 3.0, 1.0, 12.0);
+        self.eq.sanitize();
+    }
+}
+
+impl HearingSafetyConfig {
+    pub fn sanitize(&mut self) {
+        self.reference_spl_0dbfs = sanitize_f32(self.reference_spl_0dbfs, 98.0, 70.0, 130.0);
+        self.safe_limit_db = sanitize_f32(self.safe_limit_db, 85.0, 70.0, 100.0);
+        self.warn_dose_percent = sanitize_f32(self.warn_dose_percent, 80.0, 10.0, 200.0);
+    }
+}
+
+impl AutoSwitchRule {
+    pub fn sanitize(&mut self) {
+        sanitize_str(&mut self.exe_name, MAX_NAME_CHARS);
+        sanitize_str(&mut self.display_name, MAX_NAME_CHARS);
+        if let Some(ref mut s) = self.eq_preset_name {
+            sanitize_str(s, MAX_NAME_CHARS);
+        }
+        if let Some(ref mut s) = self.fx_preset_id {
+            sanitize_str(s, 128);
+        }
+    }
+}
+
+impl HotkeyConfig {
+    pub fn sanitize(&mut self) {
+        sanitize_str(&mut self.toggle_master_bypass, 64);
+        sanitize_str(&mut self.toggle_night_mode, 64);
+        sanitize_str(&mut self.toggle_autoeq, 64);
+        sanitize_str(&mut self.cycle_priority_device, 64);
+    }
+}
+
+impl GlobalConfig {
+    pub fn sanitize(&mut self) {
+        self.schema_version = CURRENT_SCHEMA_VERSION;
+        self.master_autoeq.sanitize();
+        let mut seen_prio = std::collections::HashSet::with_capacity(self.device_priority.len());
+        self.device_priority
+            .retain(|id| !id.trim().is_empty() && seen_prio.insert(id.clone()));
+        for prof in self.devices.values_mut() {
+            prof.sanitize();
+        }
+        for rule in self.app_rules.values_mut() {
+            rule.sanitize();
+        }
+        self.mic.sanitize();
+        self.hearing_safety.sanitize();
+        self.hotkeys.sanitize();
+        for p in &mut self.user_presets {
+            p.sanitize();
+        }
+        self.foreground_rules.truncate(MAX_FOREGROUND_RULES);
+        for r in &mut self.foreground_rules {
+            r.sanitize();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_scrubs_nan_clamps_ranges_dedups_ids_and_blocks_unc_paths() {
+        let mut cfg = GlobalConfig {
+            device_priority: vec!["a".into(), "b".into(), "a".into(), "".into()],
+            ..GlobalConfig::default()
+        };
+        let mut prof = DeviceProfile::new("dev1", "Test");
+        prof.volume = f32::NAN;
+        prof.delay_ms = 9999.0;
+        prof.convolution.file_path = Some(r"\\evil-server\share\ir.wav".into());
+        prof.binaural.sofa_file_path = Some("//evil-server/share/hrtf.sofa".into());
+        prof.master_eq_a.preamp_db = f32::INFINITY;
+        prof.master_eq_a.bands = (0..30)
+            .map(|_| EqBand {
+                id: 7,
+                enabled: true,
+                filter_type: FilterType::Peaking,
+                freq_hz: f32::NAN,
+                gain_db: 99.0,
+                q: -5.0,
+                slope: FilterSlope::Db12,
+            })
+            .collect();
+        cfg.devices.insert("dev1".into(), prof);
+        cfg.sanitize();
+
+        assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(cfg.device_priority, vec!["a".to_string(), "b".to_string()]);
+        let p = &cfg.devices["dev1"];
+        assert!((p.volume - 1.0).abs() < 1e-6);
+        assert!((p.delay_ms - 500.0).abs() < 1e-6);
+        assert!(p.convolution.file_path.is_none());
+        assert!(p.binaural.sofa_file_path.is_none());
+        assert_eq!(p.master_eq_a.preamp_db, 0.0);
+        assert_eq!(p.master_eq_a.bands.len(), MAX_PARAMETRIC_BANDS);
+        let ids: std::collections::HashSet<u32> = p.master_eq_a.bands.iter().map(|b| b.id).collect();
+        assert_eq!(ids.len(), MAX_PARAMETRIC_BANDS);
+        for b in &p.master_eq_a.bands {
+            assert!(b.freq_hz.is_finite() && (10.0..=24_000.0).contains(&b.freq_hz));
+            assert!((b.gain_db - 24.0).abs() < 1e-6);
+            assert!((b.q - 0.1).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn legacy_partial_json_deserializes_with_defaults_and_migrates_schema() {
+        let legacy_json = r#"{"global_bypass": true, "device_priority": ["usb_dac"]}"#;
+        let mut cfg: GlobalConfig = serde_json::from_str(legacy_json).expect("legacy json parses");
+        assert!(cfg.global_bypass);
+        assert_eq!(cfg.device_priority, vec!["usb_dac".to_string()]);
+        cfg.sanitize();
+        assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
+    }
 }

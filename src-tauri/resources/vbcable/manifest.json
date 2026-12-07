@@ -1,0 +1,14 @@
+{
+  "driver": "VB-Audio Virtual Cable WHQL (Windows 10/11 x64)",
+  "hardware_id": "VBAudioVACWDM",
+  "whql_signer": "CN=Microsoft Windows Hardware Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+  "source_url": "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip",
+  "files": {
+    "vbMmeCable64_win10.inf": "61c857be74831cc299d9be62f8d49d137f14063454fc54f859d5bc9b4b813daf",
+    "vbaudio_cable64_win10.cat": "0a921ebadbe39cf3fa7c14ff37d1ca22565a9651244bd3ac177dc810bc99072e",
+    "vbaudio_cable64_win10.sys": "f01344602472f1b527de5ee98f18987c03db48fea444e457d061e937f1d531d5",
+    "vbaudio_cable64arm_win10.sys": "2dc35db3dfad0f25771a3e59af38e8b1268878ebe127476ea75fee109f2927dd",
+    "pin_in.ico": "934865449455103c1c5997d8220acd160c3891f8a870f8e745b743d12681ac42",
+    "pin_out.ico": "e8728a811e1f1af7d2ba31f77e47d449d5bba091e3e89a0df325ac7a3e67652c"
+  }
+}

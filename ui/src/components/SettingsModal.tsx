@@ -112,6 +112,15 @@ export const SettingsModal: React.FC<Props> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {snapshot.last_warning && (
+        <div
+          role="alert"
+          className="pill-badge warn"
+          style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)' }}
+        >
+          {snapshot.last_warning}
+        </div>
+      )}
       {/* Feature #5: Foreground App / Game Auto-Profile Switcher */}
       <section className="rack-panel">
         <div className="panel-header" style={{ flexWrap: 'wrap' }}>
@@ -259,6 +268,7 @@ export const SettingsModal: React.FC<Props> = ({
                   </button>
                   <button
                     className="btn btn-sm btn-danger"
+                    aria-label={`Delete auto-switch rule for ${rule.display_name || rule.exe_name}`}
                     onClick={() =>
                       pushPro({
                         foregroundRules: autoRules.filter((r) => r.exe_name !== rule.exe_name),
@@ -290,8 +300,8 @@ export const SettingsModal: React.FC<Props> = ({
               [
                 [
                   'fast_cubic',
-                  'Fast Cubic Polynomial',
-                  'ใช้ CPU ต่ำมาก (<0.2%) เหมาะกับงานทั่วไปและเกมหลายแอป',
+                  'Fast Sinc-48 (Anti-Aliased)',
+                  'Blackman-Harris 48-Tap Sinc ใช้ CPU ต่ำมาก (<0.2%) เหมาะกับงานทั่วไปและเกมหลายแอป',
                 ],
                 [
                   'high_sinc128',
@@ -471,8 +481,10 @@ export const SettingsModal: React.FC<Props> = ({
               ] as const
             ).map(([key, label]) => (
               <div key={key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12 }}>{label}</span>
+                <label htmlFor={`hotkey-${key}`} style={{ fontSize: 12 }}>{label}</label>
                 <input
+                  id={`hotkey-${key}`}
+                  aria-label={label}
                   className="studio-input mono"
                   style={{ width: 135, textAlign: 'center' }}
                   value={config.hotkeys[key]}

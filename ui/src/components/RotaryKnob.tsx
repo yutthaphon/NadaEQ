@@ -157,6 +157,9 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onLostPointerCapture={() => {
+          dragRef.current = null;
+        }}
         onWheel={handleWheel}
         onKeyDown={handleKeyDown}
         onDoubleClick={handleDoubleClick}

@@ -115,17 +115,18 @@ impl RealtimeAutoEq {
             return;
         }
 
-        // 1. Measure broadband RMS and 12-band critical energies (zero allocation)
+        // 1. Measure true stereo broadband RMS and 12-band critical energies (handles R = -L out-of-phase!)
         let mut sum_sq = 0.0f32;
         let mut block_band_sq = [0.0f32; AUTOEQ_RT_BAND_COUNT];
 
         if need_analysis {
             for frame in samples.as_chunks::<2>().0 {
-                let mono = 0.5 * (frame[0] + frame[1]);
-                sum_sq += mono * mono;
+                let l = if frame[0].is_finite() { frame[0] } else { 0.0 };
+                let r = if frame[1].is_finite() { frame[1] } else { 0.0 };
+                sum_sq += 0.5 * (l * l + r * r);
                 for (det, acc) in self.detectors.iter_mut().zip(block_band_sq.iter_mut()) {
-                    let (bp, _) = det.process_stereo(mono, 0.0, 1.0);
-                    *acc += bp * bp;
+                    let (bp_l, bp_r) = det.process_stereo(l, r, 1.0);
+                    *acc += 0.5 * (bp_l * bp_l + bp_r * bp_r);
                 }
             }
         }
@@ -156,13 +157,14 @@ impl RealtimeAutoEq {
             && broadband_dbfs < self.cfg.silence_threshold_dbfs;
         self.is_silence_frozen = self.cfg.enabled && silence_frozen;
 
-        if self.cfg.enabled && !silence_frozen {
+        if (self.cfg.enabled || self.cfg.learning_reference) && !silence_frozen {
             let (attack_sec, release_sec) = match self.cfg.speed {
                 ResponseSpeed::Smooth => (0.400, 1.100),
                 ResponseSpeed::Medium => (0.120, 0.400),
                 ResponseSpeed::Fast => (0.035, 0.150),
             };
-            let env_alpha = (block_sec / (attack_sec * 0.5)).clamp(0.01, 0.8);
+            // True block-size-invariant exponential smoothing alpha (`DSP-M7`)
+            let env_alpha = (1.0 - (-block_sec / (attack_sec * 0.5)).exp()).clamp(0.005, 0.9);
 
             let mut band_db = [0.0f32; AUTOEQ_RT_BAND_COUNT];
             let mut mean_band_db = 0.0f32;
@@ -174,43 +176,51 @@ impl RealtimeAutoEq {
             }
             mean_band_db /= AUTOEQ_RT_BAND_COUNT as f32;
 
-            // Optional Reference Tone Learning mode
+            // Optional Reference Tone Learning mode (works even when AutoEQ correction is OFF!)
             if self.cfg.learning_reference {
                 self.learn_frames = self.learn_frames.saturating_add(1);
-                let blend = 1.0 / (self.learn_frames.min(120) as f32);
+                let learn_alpha = (1.0 - (-block_sec / 0.8).exp()).clamp(0.005, 0.5);
+                let blend = if self.learn_frames == 1 {
+                    1.0
+                } else {
+                    learn_alpha
+                };
                 for (ref_db, &b_db) in self.learned_ref_db.iter_mut().zip(band_db.iter()) {
                     let rel = b_db - mean_band_db;
                     *ref_db += (rel - *ref_db) * blend;
                 }
             }
 
-            let target_curve = target_profile_offsets(&self.cfg);
-            let max_range = (self.cfg.intensity.clamp(0.0, 1.0) * 6.0).clamp(0.0, 9.0);
+            if self.cfg.enabled {
+                let target_curve = target_profile_offsets(&self.cfg);
+                let max_range = (self.cfg.intensity.clamp(0.0, 1.0) * 6.0).clamp(0.0, 9.0);
 
-            // Compute zero-mean target gain deltas so overall perceived volume stays rock steady
-            let mut desired = [0.0f32; AUTOEQ_RT_BAND_COUNT];
-            let mut mean_delta = 0.0f32;
-            for b in 0..AUTOEQ_RT_BAND_COUNT {
-                let rel_energy = band_db[b] - mean_band_db;
-                // Desired correction pushes relative energy smoothly toward target curve
-                let raw_delta = (target_curve[b] - rel_energy) * self.cfg.intensity.clamp(0.0, 1.0);
-                desired[b] = raw_delta.clamp(-max_range, max_range);
-                mean_delta += desired[b];
+                let mut desired = [0.0f32; AUTOEQ_RT_BAND_COUNT];
+                let mut mean_delta = 0.0f32;
+                for b in 0..AUTOEQ_RT_BAND_COUNT {
+                    let rel_energy = band_db[b] - mean_band_db;
+                    let raw_delta =
+                        (target_curve[b] - rel_energy) * self.cfg.intensity.clamp(0.0, 1.0);
+                    desired[b] = raw_delta.clamp(-max_range, max_range);
+                    mean_delta += desired[b];
+                }
+                mean_delta /= AUTOEQ_RT_BAND_COUNT as f32;
+
+                let a_att = (1.0 - (-block_sec / attack_sec).exp()).clamp(0.005, 0.85);
+                let a_rel = (1.0 - (-block_sec / release_sec).exp()).clamp(0.002, 0.65);
+
+                for (gain, &des) in self.adaptive_gains_db.iter_mut().zip(desired.iter()) {
+                    let goal = (des - mean_delta).clamp(-max_range, max_range);
+                    let alpha = if goal.abs() > gain.abs() { a_att } else { a_rel };
+                    *gain += (goal - *gain) * alpha;
+                }
             }
-            mean_delta /= AUTOEQ_RT_BAND_COUNT as f32;
-
-            let a_att = (block_sec / attack_sec).clamp(0.005, 0.75);
-            let a_rel = (block_sec / release_sec).clamp(0.002, 0.50);
-
-            for (gain, &des) in self.adaptive_gains_db.iter_mut().zip(desired.iter()) {
-                let goal = (des - mean_delta).clamp(-max_range, max_range);
-                let alpha = if goal.abs() > gain.abs() { a_att } else { a_rel };
-                *gain += (goal - *gain) * alpha;
-            }
-        } else if !self.cfg.enabled {
-            // Smoothly relax back to 0 dB when toggled off
+        }
+        if !self.cfg.enabled {
+            // Smoothly relax back to 0 dB when toggled off (time-constant normalized)
+            let relax = (-block_sec / 0.060).exp();
             for g in &mut self.adaptive_gains_db {
-                *g *= 0.85;
+                *g *= relax;
                 if g.abs() < 0.02 {
                     *g = 0.0;
                 }
@@ -330,14 +340,15 @@ mod tests {
     fn silence_freeze_locks_gains_without_noise_floor_boost() {
         let sr = 48_000.0;
         let mut aeq = RealtimeAutoEq::new(sr);
-        let mut cfg = AutoEqRealtimeConfig::default();
-        cfg.enabled = true;
-        cfg.intensity = 1.0;
-        cfg.speed = ResponseSpeed::Fast;
-        cfg.silence_freeze_enabled = true;
+        let cfg = AutoEqRealtimeConfig {
+            enabled: true,
+            intensity: 1.0,
+            speed: ResponseSpeed::Fast,
+            silence_freeze_enabled: true,
+            ..AutoEqRealtimeConfig::default()
+        };
         aeq.update_config(cfg);
 
-        // First feed a signal to move gains away from 0
         for _ in 0..15 {
             let mut b = make_sine_block(160.0, sr, 480, 0.5);
             aeq.process_interleaved_stereo(&mut b, false, false, 0.0, None);
@@ -345,19 +356,20 @@ mod tests {
         let frozen_snapshot = aeq.live_gains_db();
         assert!(!aeq.is_silence_frozen);
 
-        // Now feed silence -> gains must lock identically and flag silence_freeze = true
         for _ in 0..20 {
             let mut silent = vec![0.0f32; 480 * 2];
             aeq.process_interleaved_stereo(&mut silent, false, false, 0.0, None);
         }
         assert!(aeq.is_silence_frozen);
         let after_silence = aeq.live_gains_db();
-        for i in 0..AUTOEQ_RT_BAND_COUNT {
+        for (i, (&after_g, &frozen_g)) in after_silence
+            .iter()
+            .zip(frozen_snapshot.iter())
+            .enumerate()
+        {
             assert!(
-                (after_silence[i] - frozen_snapshot[i]).abs() < 1e-5,
-                "band {i} drifted during silence freeze: {} vs {}",
-                after_silence[i],
-                frozen_snapshot[i]
+                (after_g - frozen_g).abs() < 1e-5,
+                "band {i} drifted during silence freeze: {after_g} vs {frozen_g}"
             );
         }
     }
@@ -366,11 +378,13 @@ mod tests {
     fn adaptive_autoeq_cuts_boomy_160hz_resonance() {
         let sr = 48_000.0;
         let mut aeq = RealtimeAutoEq::new(sr);
-        let mut cfg = AutoEqRealtimeConfig::default();
-        cfg.enabled = true;
-        cfg.target_style = TargetToneStyle::Balanced;
-        cfg.intensity = 0.85;
-        cfg.speed = ResponseSpeed::Fast;
+        let cfg = AutoEqRealtimeConfig {
+            enabled: true,
+            target_style: TargetToneStyle::Balanced,
+            intensity: 0.85,
+            speed: ResponseSpeed::Fast,
+            ..AutoEqRealtimeConfig::default()
+        };
         aeq.update_config(cfg);
 
         for _ in 0..40 {
@@ -378,11 +392,40 @@ mod tests {
             aeq.process_interleaved_stereo(&mut boom, false, false, 0.0, None);
         }
         let gains = aeq.live_gains_db();
-        // Index 2 is 160 Hz -> must receive significant negative cut!
         assert!(
             gains[2] < -1.5,
             "expected negative cut at boomy 160Hz (band 2), got {:.2} dB",
             gains[2]
+        );
+    }
+
+    #[test]
+    fn autoeq_detects_out_of_phase_stereo_and_learns_when_disabled() {
+        let sr = 48_000.0;
+        let mut aeq = RealtimeAutoEq::new(sr);
+        aeq.update_config(AutoEqRealtimeConfig {
+            enabled: false,
+            learning_reference: true,
+            silence_freeze_enabled: true,
+            ..AutoEqRealtimeConfig::default()
+        });
+
+        // Out-of-phase R = -L stereo signal MUST NOT trigger silence freeze (`DSP-M6`)
+        for _ in 0..20 {
+            let mut buf = vec![0.0f32; 480 * 2];
+            for i in 0..480 {
+                let s = (2.0 * PI * 1250.0 * i as f32 / sr).sin() * 0.5;
+                buf[i * 2] = s;
+                buf[i * 2 + 1] = -s;
+            }
+            aeq.process_interleaved_stereo(&mut buf, false, false, 0.0, None);
+        }
+        assert!(!aeq.is_silence_frozen);
+        let learned = aeq.learned_reference_db();
+        assert!(
+            learned[5] > 1.0,
+            "Reference learner should work even with AutoEQ off and detect 1250Hz R=-L signal, got {:?}",
+            learned
         );
     }
 

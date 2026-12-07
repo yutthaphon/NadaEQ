@@ -43,6 +43,8 @@ export const DevicePriorityPanel: React.FC<Props> = ({
 }) => {
   const [hpQuery, setHpQuery] = useState('');
   const [hpResults, setHpResults] = useState<HeadphoneEntry[]>([]);
+  const [hpLoading, setHpLoading] = useState(false);
+  const [hpError, setHpError] = useState<string | null>(null);
   const [selectedDevForHp, setSelectedDevForHp] = useState<string>(
     snapshot.active_primary_device_id ?? '',
   );
@@ -55,29 +57,50 @@ export const DevicePriorityPanel: React.FC<Props> = ({
 
   useEffect(() => {
     let alive = true;
-    searchHeadphoneCatalog(hpQuery)
-      .then((res) => {
-        if (alive) setHpResults(res);
-      })
-      .catch(() => {});
+    setHpLoading(true);
+    setHpError(null);
+    const timer = window.setTimeout(() => {
+      searchHeadphoneCatalog(hpQuery)
+        .then((res) => {
+          if (alive) {
+            setHpResults(res);
+            setHpLoading(false);
+          }
+        })
+        .catch((err) => {
+          if (alive) {
+            setHpError(String(err));
+            setHpLoading(false);
+          }
+        });
+    }, 180);
     return () => {
       alive = false;
+      window.clearTimeout(timer);
     };
   }, [hpQuery]);
 
-  const physicalDevices = snapshot.devices.filter((d) => !d.is_designated_sink);
+  // Sort visible physical devices by priority list so Up/Down matches exact visible rank
+  const physicalDevices = snapshot.devices
+    .filter((d) => !d.is_designated_sink)
+    .sort((a, b) => {
+      const ia = config.device_priority.indexOf(a.device_id);
+      const ib = config.device_priority.indexOf(b.device_id);
+      const ra = ia === -1 ? Number.MAX_SAFE_INTEGER : ia;
+      const rb = ib === -1 ? Number.MAX_SAFE_INTEGER : ib;
+      return ra - rb;
+    });
   const virtualCandidates = snapshot.devices.filter((d) => d.is_virtual_candidate);
 
   const movePriority = (deviceId: string, dir: -1 | 1) => {
-    const list = [...config.device_priority];
-    if (!list.includes(deviceId)) {
-      list.push(deviceId);
-    }
-    const idx = list.indexOf(deviceId);
+    // Build full ordered priority array from currently visible physical list + any offline remembered IDs
+    const visibleIds = physicalDevices.map((d) => d.device_id);
+    const offlineIds = config.device_priority.filter((id) => !visibleIds.includes(id));
+    const idx = visibleIds.indexOf(deviceId);
     const swapIdx = idx + dir;
-    if (swapIdx < 0 || swapIdx >= list.length) return;
-    [list[idx], list[swapIdx]] = [list[swapIdx], list[idx]];
-    onSetPriority(list);
+    if (idx < 0 || swapIdx < 0 || swapIdx >= visibleIds.length) return;
+    [visibleIds[idx], visibleIds[swapIdx]] = [visibleIds[swapIdx], visibleIds[idx]];
+    onSetPriority([...visibleIds, ...offlineIds]);
   };
 
   const getOrCreateProfile = (dev: LiveDeviceInfo): DeviceProfile => {
@@ -142,10 +165,12 @@ export const DevicePriorityPanel: React.FC<Props> = ({
     );
   };
 
+  const selectedHpDevice = physicalDevices.find((d) => d.device_id === selectedDevForHp) ?? null;
+
   const applyHeadphoneProfile = (hp: HeadphoneEntry) => {
-    const dev = physicalDevices.find((d) => d.device_id === selectedDevForHp) ?? physicalDevices[0];
-    if (!dev) return;
-    const prof = getOrCreateProfile(dev);
+    // No silent fallback to physicalDevices[0] if selected target disconnected
+    if (!selectedHpDevice) return;
+    const prof = getOrCreateProfile(selectedHpDevice);
     const nextEq = {
       ...prof.master_eq_a,
       name: `AutoEQ: ${hp.brand} ${hp.model}`,
@@ -254,6 +279,7 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <button
                     className={`btn btn-sm ${prof.exclusive_mode ? 'btn-primary' : ''}`}
+                    aria-pressed={Boolean(prof.exclusive_mode)}
                     onClick={() =>
                       onUpdateDeviceProfile({ ...prof, exclusive_mode: !prof.exclusive_mode })
                     }
@@ -264,6 +290,7 @@ export const DevicePriorityPanel: React.FC<Props> = ({
 
                   <button
                     className={`btn btn-sm ${prof.bit_perfect_bypass ? 'btn-warn active' : ''}`}
+                    aria-pressed={Boolean(prof.bit_perfect_bypass)}
                     onClick={() =>
                       onUpdateDeviceProfile({
                         ...prof,
@@ -278,6 +305,7 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                   <button
                     className={`btn btn-sm ${prof.mirror_enabled ? 'btn-safe active' : ''}`}
                     disabled={dev.is_primary_active}
+                    aria-pressed={prof.mirror_enabled}
                     onClick={() =>
                       onUpdateDeviceProfile({ ...prof, mirror_enabled: !prof.mirror_enabled })
                     }
@@ -290,16 +318,17 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                     <span className="panel-subtitle mono">Delay</span>
                     <input
                       type="range"
+                      aria-label={`Delay compensation in milliseconds for ${dev.friendly_name}`}
                       className="studio-slider"
                       style={{ width: 82 }}
                       min={0}
-                      max={300}
+                      max={500}
                       step={1}
                       value={prof.delay_ms}
                       onChange={(e) =>
                         onUpdateDeviceProfile({ ...prof, delay_ms: parseFloat(e.target.value) })
                       }
-                      title="ชดเชยดีเลย์ (ms) สำหรับซิงค์หูฟังสายกับหูฟัง Bluetooth"
+                      title="ชดเชยดีเลย์ 0–500 ms สำหรับซิงค์หูฟังสายกับหูฟัง Bluetooth"
                     />
                     <span className="mono" style={{ fontSize: 11, width: 42 }}>
                       {Math.round(prof.delay_ms)}ms
@@ -320,6 +349,7 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                   <button
                     className="btn btn-sm"
                     disabled={index === 0}
+                    aria-label={`Move ${dev.friendly_name} up in priority`}
                     onClick={() => movePriority(dev.device_id, -1)}
                     title="เลื่อนอันดับความสำคัญขึ้น"
                   >
@@ -328,6 +358,7 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                   <button
                     className="btn btn-sm"
                     disabled={index === physicalDevices.length - 1}
+                    aria-label={`Move ${dev.friendly_name} down in priority`}
                     onClick={() => movePriority(dev.device_id, 1)}
                     title="เลื่อนอันดับความสำคัญลง"
                   >
@@ -350,9 +381,13 @@ export const DevicePriorityPanel: React.FC<Props> = ({
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <select
               className="studio-select"
+              aria-label="Target device for Headphone AutoEQ"
               value={selectedDevForHp}
               onChange={(e) => setSelectedDevForHp(e.target.value)}
             >
+              {!selectedHpDevice && (
+                <option value="">เลือกอุปกรณ์ปลายทาง...</option>
+              )}
               {physicalDevices.map((d) => (
                 <option key={d.device_id} value={d.device_id}>
                   Apply to: {d.friendly_name}
@@ -362,6 +397,7 @@ export const DevicePriorityPanel: React.FC<Props> = ({
             <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
               <Search size={12} style={{ position: 'absolute', left: 8, color: 'var(--text-muted)' }} />
               <input
+                aria-label="Search Headphone AutoEQ Catalog"
                 className="studio-input"
                 style={{ paddingLeft: 26, width: 220 }}
                 placeholder="ค้นหารุ่นหูฟัง เช่น HD600, XM5, Tronsmart..."
@@ -372,42 +408,67 @@ export const DevicePriorityPanel: React.FC<Props> = ({
           </div>
         </div>
 
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-            gap: 8,
-            maxHeight: 220,
-            overflowY: 'auto',
-          }}
-        >
-          {hpResults.map((hp) => (
-            <div
-              key={hp.id}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '8px 10px',
-                background: 'var(--bg-elevated)',
-                border: '1px solid var(--border-hairline)',
-                borderRadius: 'var(--radius-sm)',
-              }}
-            >
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 12 }}>
-                  {hp.brand} {hp.model}
+        {hpError && (
+          <div className="pill-badge clip" role="alert" style={{ marginBottom: 8 }}>
+            ค้นหาฐานข้อมูลหูฟังไม่สำเร็จ: {hpError}
+          </div>
+        )}
+
+        {hpLoading ? (
+          <div className="panel-subtitle mono" style={{ padding: '14px 4px' }}>
+            Searching headphone catalog...
+          </div>
+        ) : hpResults.length === 0 ? (
+          <div className="panel-subtitle" style={{ padding: '14px 4px' }}>
+            ไม่พบรุ่นหูฟังที่ตรงกับ &ldquo;{hpQuery}&rdquo; — สามารถนำเข้าไฟล์ Equalizer APO หรือ Squig.link CSV ในหน้า EQ Studio ได้
+          </div>
+        ) : (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+              gap: 8,
+              maxHeight: 220,
+              overflowY: 'auto',
+            }}
+          >
+            {hpResults.map((hp) => (
+              <div
+                key={hp.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '8px 10px',
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 'var(--radius-sm)',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 12 }}>
+                    {hp.brand} {hp.model}
+                  </div>
+                  <div className="panel-subtitle mono">
+                    {hp.category} • {hp.target} ({hp.preamp_db.toFixed(1)} dB)
+                  </div>
                 </div>
-                <div className="panel-subtitle mono">
-                  {hp.category} • {hp.target} ({hp.preamp_db.toFixed(1)} dB)
-                </div>
+                <button
+                  className="btn btn-sm btn-primary"
+                  disabled={!selectedHpDevice}
+                  title={
+                    selectedHpDevice
+                      ? `Apply ${hp.brand} ${hp.model} to ${selectedHpDevice.friendly_name}`
+                      : 'กรุณาเลือกอุปกรณ์ปลายทางก่อน'
+                  }
+                  onClick={() => applyHeadphoneProfile(hp)}
+                >
+                  Apply
+                </button>
               </div>
-              <button className="btn btn-sm btn-primary" onClick={() => applyHeadphoneProfile(hp)}>
-                Apply
-              </button>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

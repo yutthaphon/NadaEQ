@@ -407,6 +407,11 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   height: 100%;
 }
 
+.canvas-frame canvas:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
 /* App Mixer Grid */
 .app-grid {
   display: grid;
@@ -502,6 +507,7 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
   height: 190px;
+  overflow-x: auto;
 }
 
 .gband-col {

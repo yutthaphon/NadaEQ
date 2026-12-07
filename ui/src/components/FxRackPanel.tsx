@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  AlertTriangle,
   Disc3,
   Flame,
   Orbit,
@@ -188,9 +189,12 @@ export const FxRackPanel: React.FC<Props> = ({
     Object.keys(config.devices)[0] ??
     '';
 
+  const resolvedDevId =
+    editTarget.kind === 'device' ? editTarget.id || primaryDevId : primaryDevId;
+
   const activeDeviceProfile: DeviceProfile | null =
     editTarget.kind === 'device'
-      ? config.devices[editTarget.id] ?? config.devices[primaryDevId] ?? null
+      ? config.devices[resolvedDevId] ?? null
       : config.devices[primaryDevId] ?? null;
 
   const activeAppRule: AppRule | null =
@@ -200,6 +204,10 @@ export const FxRackPanel: React.FC<Props> = ({
         null
       : null;
 
+  const targetMissing =
+    (editTarget.kind === 'device' && resolvedDevId !== '' && activeDeviceProfile === null) ||
+    (editTarget.kind === 'app' && activeAppRule === null);
+
   const isAppMode = editTarget.kind === 'app' && activeAppRule !== null;
 
   const fx: FxRackConfig = isAppMode
@@ -207,6 +215,7 @@ export const FxRackPanel: React.FC<Props> = ({
     : activeDeviceProfile?.fx_rack ?? DEFAULT_FX_RACK;
 
   const pushFx = (nextFx: FxRackConfig) => {
+    if (targetMissing) return;
     if (isAppMode && activeAppRule) {
       onUpdateAppRule({ ...activeAppRule, fx_rack: nextFx });
     } else if (activeDeviceProfile) {
@@ -221,14 +230,45 @@ export const FxRackPanel: React.FC<Props> = ({
   const targetValue =
     editTarget.kind === 'app'
       ? `app:${editTarget.exeKey}`
-      : `dev:${activeDeviceProfile?.device_id ?? ''}`;
+      : `dev:${resolvedDevId}`;
 
-  const rackOff = !fx.enabled;
+  const rackOff = !fx.enabled || targetMissing;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {/* Rack Header, Target Scope, Master Power & Instant Presets */}
       <section className="rack-panel">
+        {targetMissing && (
+          <div
+            role="alert"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              marginBottom: 10,
+              padding: '8px 12px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'rgba(245, 158, 11, 0.12)',
+              border: '1px solid rgba(245, 158, 11, 0.45)',
+              color: '#fde68a',
+              fontSize: 12,
+            }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <AlertTriangle size={14} style={{ color: '#fbbf24' }} />
+              อุปกรณ์หรือแอปที่เลือกไว้ไม่พบในระบบแล้ว (หยุดการแก้ไขเพื่อป้องกันการเขียนทับโปรไฟล์อื่น)
+            </span>
+            {primaryDevId && (
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={() => onSelectTarget({ kind: 'device', id: primaryDevId })}
+              >
+                Switch to Primary
+              </button>
+            )}
+          </div>
+        )}
         <div className="panel-header" style={{ flexWrap: 'wrap' }}>
           <div className="panel-title-group">
             <Disc3 size={16} style={{ color: 'var(--sig-accent)' }} />
@@ -276,6 +316,8 @@ export const FxRackPanel: React.FC<Props> = ({
 
             <button
               className={`btn ${fx.enabled ? 'btn-safe active' : 'btn-primary'}`}
+              disabled={targetMissing}
+              aria-pressed={fx.enabled}
               onClick={() => patchFx({ enabled: !fx.enabled })}
               title="เปิด/ปิดการทำงานของ FX Rack ทั้งชุด"
             >
@@ -285,6 +327,7 @@ export const FxRackPanel: React.FC<Props> = ({
 
             <button
               className="btn btn-sm"
+              disabled={targetMissing}
               onClick={() => pushFx({ ...DEFAULT_FX_RACK, enabled: fx.enabled })}
               title="รีเซ็ตปุ่มหมุนทุกตัวกลับค่าเริ่มต้น"
             >

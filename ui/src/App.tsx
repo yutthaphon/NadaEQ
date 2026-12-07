@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import {
   Activity,
   AudioLines,
@@ -7,6 +8,7 @@ import {
   Info,
   Mic,
   Orbit,
+  RefreshCw,
   Settings,
   Sliders,
   Zap,
@@ -71,10 +73,39 @@ import type {
 } from './types/nada';
 
 type NavTab = 'studio' | 'fx' | 'spatial' | 'apps' | 'devices' | 'mic' | 'settings' | 'about';
+type BootState = 'loading' | 'error' | 'ready';
+
+function isValidNavTab(v: string): v is NavTab {
+  return (
+    v === 'studio' ||
+    v === 'fx' ||
+    v === 'spatial' ||
+    v === 'apps' ||
+    v === 'devices' ||
+    v === 'mic' ||
+    v === 'settings' ||
+    v === 'about'
+  );
+}
+
+function formatResamplerLabel(q: ResamplerQuality | undefined): string {
+  switch (q) {
+    case 'audiophile_sinc256':
+      return 'AUDIOPHILE SINC-256';
+    case 'high_sinc128':
+      return 'HIGH SINC-128';
+    case 'fast_cubic':
+    default:
+      return 'FAST SINC-48';
+  }
+}
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<NavTab>('studio');
   const [visMode, setVisMode] = useState<VisualizerMode>('split');
+  const [bootState, setBootState] = useState<BootState>('loading');
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [config, setConfig] = useState<GlobalConfig | null>(null);
   const [snapshot, setSnapshot] = useState<EngineSnapshot | null>(null);
   const [aboutInfo, setAboutInfo] = useState<AppAboutInfo | null>(null);
@@ -83,8 +114,10 @@ export const App: React.FC = () => {
     { kind: 'device'; id: string } | { kind: 'app'; exeKey: string }
   >({ kind: 'device', id: '' });
   const [errorToast, setErrorToast] = useState<string | null>(null);
+  const [warnToast, setWarnToast] = useState<string | null>(null);
   const [infoToast, setInfoToast] = useState<string | null>(null);
   const [installingDriver, setInstallingDriver] = useState(false);
+  const [telemetryStale, setTelemetryStale] = useState(false);
   const [visHud, setVisHud] = useState(() => extractHudMetrics(null));
 
   const visContainerRef = useRef<HTMLDivElement>(null);
@@ -92,13 +125,86 @@ export const App: React.FC = () => {
   const rendererRef = useRef<StudioVisualizerRenderer | null>(null);
   const latestFrameRef = useRef<DecodedVisFrame | null>(null);
   const snapshotSeqRef = useRef<number>(0);
+  const lastConfigRevRef = useRef<number>(0);
+  const lastWarningRef = useRef<string | null>(null);
+  const configRef = useRef<GlobalConfig | null>(null);
+  const mutationSeqRef = useRef<number>(0);
+  const inFlightMutationsRef = useRef<number>(0);
+  const visHudRef = useRef(visHud);
+  visHudRef.current = visHud;
   const tabRef = useRef<NavTab>(tab);
   tabRef.current = tab;
 
-  // Initial state hydration + Zero-Churn Delta EngineSnapshot sync (only serializes when state changes!)
+  const errorTimerRef = useRef<number | null>(null);
+  const warnTimerRef = useRef<number | null>(null);
+  const infoTimerRef = useRef<number | null>(null);
+
+  const showError = useCallback((err: unknown) => {
+    setErrorToast(String(err));
+    if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+    errorTimerRef.current = window.setTimeout(() => {
+      errorTimerRef.current = null;
+      setErrorToast(null);
+    }, 6000);
+  }, []);
+
+  const showWarning = useCallback((msg: string) => {
+    setWarnToast(msg);
+    if (warnTimerRef.current !== null) window.clearTimeout(warnTimerRef.current);
+    warnTimerRef.current = window.setTimeout(() => {
+      warnTimerRef.current = null;
+      setWarnToast(null);
+    }, 8000);
+  }, []);
+
+  const showInfo = useCallback((msg: string) => {
+    setInfoToast(msg);
+    if (infoTimerRef.current !== null) window.clearTimeout(infoTimerRef.current);
+    infoTimerRef.current = window.setTimeout(() => {
+      infoTimerRef.current = null;
+      setInfoToast(null);
+    }, 5000);
+  }, []);
+
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    return () => {
+      if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+      if (warnTimerRef.current !== null) window.clearTimeout(warnTimerRef.current);
+      if (infoTimerRef.current !== null) window.clearTimeout(infoTimerRef.current);
+    };
+  }, []);
+
+  const commitConfig = useCallback((next: GlobalConfig) => {
+    configRef.current = next;
+    setConfig(next);
+  }, []);
+
+  const observeSnapshotWarning = useCallback(
+    (snap: EngineSnapshot) => {
+      const w = snap.last_warning?.trim() || null;
+      if (w && w !== lastWarningRef.current) {
+        lastWarningRef.current = w;
+        showWarning(w);
+      } else if (!w) {
+        lastWarningRef.current = null;
+      }
+    },
+    [showWarning],
+  );
+
+  // Initial state hydration + single-flight Delta EngineSnapshot sync + Backend Tauri event listeners
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      setBootState('error');
+      setBootError('NadaEQ must run inside the Tauri desktop shell (IPC bridge unavailable).');
+      return;
+    }
+
     let alive = true;
+    let deltaInFlight = false;
+    let configRefreshInFlight = false;
+    setBootState('loading');
+    setBootError(null);
 
     const loadAll = async () => {
       try {
@@ -113,8 +219,10 @@ export const App: React.FC = () => {
         const snap = delta ? delta.snapshot : await getEngineSnapshot();
         if (!alive) return;
         snapshotSeqRef.current = delta?.seq ?? 0;
-        setConfig(cfg);
+        lastConfigRevRef.current = snap.config_rev ?? 0;
+        commitConfig(cfg);
         setSnapshot(snap);
+        observeSnapshotWarning(snap);
         setAboutInfo(about);
         setPresets(fac);
         setVisHud((prev) => ({
@@ -122,16 +230,7 @@ export const App: React.FC = () => {
           systemVolume: snap.system_volume ?? prev.systemVolume,
           systemMuted: snap.system_muted ?? prev.systemMuted,
         }));
-        if (
-          initTab === 'studio' ||
-          initTab === 'fx' ||
-          initTab === 'spatial' ||
-          initTab === 'apps' ||
-          initTab === 'devices' ||
-          initTab === 'mic' ||
-          initTab === 'settings' ||
-          initTab === 'about'
-        ) {
+        if (isValidNavTab(initTab)) {
           setTab(initTab);
         }
         if (snap.active_primary_device_id) {
@@ -141,30 +240,93 @@ export const App: React.FC = () => {
               : prev,
           );
         }
+        setBootState('ready');
       } catch (err) {
-        if (alive) setErrorToast(String(err));
+        if (alive) {
+          setBootError(String(err));
+          setBootState('error');
+        }
       }
     };
     loadAll();
 
+    // Subscribe to backend push events (global hotkeys, tray toggles, single-instance tab focus)
+    let unlistenConfig: (() => void) | null = null;
+    let unlistenTab: (() => void) | null = null;
+
+    listen<GlobalConfig>('nada://config-updated', (event) => {
+      if (!alive) return;
+      if (inFlightMutationsRef.current === 0 && event.payload) {
+        commitConfig(event.payload);
+      }
+    })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenConfig = fn;
+      })
+      .catch(() => {});
+
+    listen<string>('nada://switch-tab', (event) => {
+      if (!alive) return;
+      if (typeof event.payload === 'string' && isValidNavTab(event.payload)) {
+        setTab(event.payload);
+      }
+    })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenTab = fn;
+      })
+      .catch(() => {});
+
     const timer = window.setInterval(async () => {
-      if (document.visibilityState === 'hidden') return;
+      if (!alive || document.visibilityState === 'hidden' || deltaInFlight) return;
+      deltaInFlight = true;
+      const reqSeq = snapshotSeqRef.current;
       try {
-        const delta = await getEngineSnapshotDelta(snapshotSeqRef.current);
-        if (alive && delta) {
+        const delta = await getEngineSnapshotDelta(reqSeq);
+        if (!alive || !delta) return;
+        if (delta.seq >= snapshotSeqRef.current) {
           snapshotSeqRef.current = delta.seq;
           setSnapshot(delta.snapshot);
+          observeSnapshotWarning(delta.snapshot);
+          const rev = delta.snapshot.config_rev ?? 0;
+          if (
+            rev > lastConfigRevRef.current &&
+            inFlightMutationsRef.current === 0 &&
+            !configRefreshInFlight
+          ) {
+            lastConfigRevRef.current = rev;
+            configRefreshInFlight = true;
+            getGlobalConfig()
+              .then((freshCfg) => {
+                if (alive && inFlightMutationsRef.current === 0) {
+                  commitConfig(freshCfg);
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                configRefreshInFlight = false;
+              });
+          } else if (rev > lastConfigRevRef.current) {
+            lastConfigRevRef.current = rev;
+          }
         }
-      } catch {}
+      } catch {
+        // Transient snapshot poll errors are tolerated while engine restarts
+      } finally {
+        deltaInFlight = false;
+      }
     }, 1000);
 
     return () => {
       alive = false;
       window.clearInterval(timer);
+      unlistenConfig?.();
+      unlistenTab?.();
     };
-  }, []);
+  }, [bootAttempt, commitConfig, observeSnapshotWarning]);
 
-  const isReady = Boolean(config && snapshot);
+  const isReady = bootState === 'ready' && Boolean(config && snapshot);
 
   // Enable 256-bin FFT RTA payload ONLY on the EQ Studio tab (-72% binary IPC bytes on all other tabs!)
   useEffect(() => {
@@ -172,7 +334,7 @@ export const App: React.FC = () => {
     setRtaActive(document.visibilityState === 'visible' && tab === 'studio').catch(() => {});
   }, [tab, isReady]);
 
-  // Smart Visualizer Sleep + Adaptive 50/10 Hz Binary IPC + 60/10 FPS Canvas Loop
+  // Smart Visualizer Sleep + Adaptive 50/10 Hz Binary IPC + Native VSync (60-240 Hz) Canvas Loop
   useEffect(() => {
     if (!isReady) return;
     const canvas = visCanvasRef.current;
@@ -184,12 +346,33 @@ export const App: React.FC = () => {
     rendererRef.current = renderer;
 
     const syncResize = () => {
-      const r = container.getBoundingClientRect();
+      const r = canvas.getBoundingClientRect();
       renderer.resize(r.width, r.height);
     };
     syncResize();
     const ro = new ResizeObserver(syncResize);
     ro.observe(container);
+
+    // Watch display DPI changes when moving window across monitors
+    let dprMql: MediaQueryList | null = null;
+    const bindDprListener = () => {
+      dprMql?.removeEventListener('change', onDprChange);
+      dprMql = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      dprMql.addEventListener('change', onDprChange);
+    };
+    const onDprChange = () => {
+      syncResize();
+      bindDprListener();
+    };
+    bindDprListener();
+
+    // Honor prefers-reduced-motion accessibility setting
+    const motionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let reducedMotion = motionMql.matches;
+    const onMotionChange = (e: MediaQueryListEvent) => {
+      reducedMotion = e.matches;
+    };
+    motionMql.addEventListener('change', onMotionChange);
 
     const onVisibility = () => {
       if (isTauriRuntime()) {
@@ -200,8 +383,10 @@ export const App: React.FC = () => {
     };
     document.addEventListener('visibilitychange', onVisibility);
     if (isTauriRuntime()) {
-      setVisualizerActive(true).catch(() => {});
-      setRtaActive(tabRef.current === 'studio').catch(() => {});
+      setVisualizerActive(document.visibilityState === 'visible').catch(() => {});
+      setRtaActive(document.visibilityState === 'visible' && tabRef.current === 'studio').catch(
+        () => {},
+      );
     }
 
     let alive = true;
@@ -211,6 +396,7 @@ export const App: React.FC = () => {
     let lastDrawMs = 0;
     let lastHudMs = 0;
     let lastSignalMs = performance.now();
+    let consecutiveFailures = 0;
 
     const tick = () => {
       if (!alive) return;
@@ -218,13 +404,19 @@ export const App: React.FC = () => {
         const nowMs = performance.now();
         const isSilentIdle = nowMs - lastSignalMs > 1500;
         const pollInterval = isSilentIdle ? 100 : 20; // 50 Hz active, 10 Hz silent
-        const drawInterval = isSilentIdle ? 100 : 16; // 60 FPS active, 10 FPS silent
+        // Uncapped native VSync (60–240 Hz) when active, throttled to 10 FPS when silent or reduced-motion
+        const drawInterval = reducedMotion || isSilentIdle ? 100 : 0;
 
         if (isTauriRuntime() && !inFlight && nowMs - lastPollMs >= pollInterval) {
           inFlight = true;
           lastPollMs = nowMs;
           pollVisualizerBinary()
             .then((frame) => {
+              if (!alive) return;
+              if (consecutiveFailures > 0) {
+                consecutiveFailures = 0;
+                setTelemetryStale(false);
+              }
               if (frame) {
                 latestFrameRef.current = frame;
                 const tNow = performance.now();
@@ -256,12 +448,18 @@ export const App: React.FC = () => {
                 });
               }
             })
-            .catch(() => {})
+            .catch(() => {
+              if (!alive) return;
+              consecutiveFailures++;
+              if (consecutiveFailures === 5) {
+                setTelemetryStale(true);
+              }
+            })
             .finally(() => {
               inFlight = false;
             });
         }
-        if (nowMs - lastDrawMs >= drawInterval) {
+        if (drawInterval === 0 || nowMs - lastDrawMs >= drawInterval) {
           lastDrawMs = nowMs;
           renderer.render(latestFrameRef.current);
         }
@@ -274,6 +472,8 @@ export const App: React.FC = () => {
       alive = false;
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      dprMql?.removeEventListener('change', onDprChange);
+      motionMql.removeEventListener('change', onMotionChange);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [isReady]);
@@ -282,15 +482,48 @@ export const App: React.FC = () => {
     rendererRef.current?.setMode(visMode);
   }, [visMode]);
 
-  const showError = (err: unknown) => {
-    setErrorToast(String(err));
-    window.setTimeout(() => setErrorToast(null), 5000);
-  };
-
-  const showInfo = (msg: string) => {
-    setInfoToast(msg);
-    window.setTimeout(() => setInfoToast(null), 5000);
-  };
+  // Sequence-gated optimistic config mutation helper — prevents stale IPC replies from overwriting rapid drags
+  const runConfigMutation = useCallback(
+    async (
+      optimisticPatch: ((cur: GlobalConfig) => GlobalConfig) | null,
+      ipcCall: (next: GlobalConfig) => Promise<GlobalConfig>,
+      refreshSnapshot = false,
+    ) => {
+      const base = configRef.current;
+      if (!base) return;
+      const seq = ++mutationSeqRef.current;
+      inFlightMutationsRef.current++;
+      const nextOptimistic = optimisticPatch ? optimisticPatch(base) : base;
+      if (optimisticPatch) {
+        commitConfig(nextOptimistic);
+      }
+      try {
+        const updated = await ipcCall(nextOptimistic);
+        if (mutationSeqRef.current === seq) {
+          commitConfig(updated);
+        }
+        if (refreshSnapshot) {
+          const snap = await getEngineSnapshot();
+          if (mutationSeqRef.current === seq) {
+            setSnapshot(snap);
+            observeSnapshotWarning(snap);
+          }
+        }
+      } catch (e) {
+        showError(e);
+        if (mutationSeqRef.current === seq) {
+          getGlobalConfig()
+            .then((fresh) => {
+              if (mutationSeqRef.current === seq) commitConfig(fresh);
+            })
+            .catch(() => {});
+        }
+      } finally {
+        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+      }
+    },
+    [commitConfig, observeSnapshotWarning, showError],
+  );
 
   const handleInstallDriver = async () => {
     if (installingDriver) return;
@@ -299,7 +532,8 @@ export const App: React.FC = () => {
       const snap = await installVirtualDriver();
       const cfg = await getGlobalConfig();
       setSnapshot(snap);
-      setConfig(cfg);
+      observeSnapshotWarning(snap);
+      commitConfig(cfg);
       showInfo(
         `ติดตั้ง WHQL Virtual Audio Driver สำเร็จแล้ว (${cfg.virtual_sink_name ?? 'VB-Audio Virtual Cable'})`,
       );
@@ -310,13 +544,11 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleToggleBypass = async () => {
-    if (!config) return;
-    try {
-      setConfig(await setGlobalBypass(!config.global_bypass));
-    } catch (e) {
-      showError(e);
-    }
+  const handleToggleBypass = () => {
+    runConfigMutation(
+      (cur) => ({ ...cur, global_bypass: !cur.global_bypass }),
+      (next) => setGlobalBypass(next.global_bypass),
+    );
   };
 
   const handleToggleTestSignal = async () => {
@@ -329,90 +561,98 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleChangeMode = async (mode: EngineMode, sinkId: string | null) => {
-    try {
-      setConfig(await setEngineMode(mode, sinkId));
-      setSnapshot(await getEngineSnapshot());
-    } catch (e) {
-      showError(e);
-    }
+  const handleChangeMode = (mode: EngineMode, sinkId: string | null) => {
+    runConfigMutation(
+      (cur) => ({ ...cur, engine_mode: mode, virtual_sink_id: sinkId }),
+      () => setEngineMode(mode, sinkId),
+      true,
+    );
   };
 
-  const handleSetPriority = async (ids: string[]) => {
-    try {
-      setConfig(await setDevicePriority(ids));
-      setSnapshot(await getEngineSnapshot());
-    } catch (e) {
-      showError(e);
-    }
+  const handleSetPriority = (ids: string[]) => {
+    runConfigMutation(
+      (cur) => ({ ...cur, device_priority: ids }),
+      () => setDevicePriority(ids),
+      true,
+    );
   };
 
-  const handleUpdateDeviceProfile = async (profile: DeviceProfile) => {
-    try {
-      setConfig(await updateDeviceProfile(profile));
-    } catch (e) {
-      showError(e);
-    }
+  const handleUpdateDeviceProfile = (profile: DeviceProfile) => {
+    runConfigMutation(
+      (cur) => ({
+        ...cur,
+        devices: { ...cur.devices, [profile.device_id]: profile },
+      }),
+      () => updateDeviceProfile(profile),
+    );
   };
 
-  const handleUpdateAppRule = async (rule: AppRule) => {
-    try {
-      setConfig(await updateAppRule(rule));
-      setSnapshot(await getEngineSnapshot());
-    } catch (e) {
-      showError(e);
-    }
+  const handleUpdateAppRule = (rule: AppRule) => {
+    const key = rule.exe_name.toLowerCase();
+    runConfigMutation(
+      (cur) => ({
+        ...cur,
+        app_rules: { ...cur.app_rules, [key]: rule },
+      }),
+      () => updateAppRule(rule),
+      true,
+    );
   };
 
-  const handleUpdateMasterAutoeq = async (autoeq: AutoEqRealtimeConfig) => {
-    try {
-      setConfig(await updateMasterAutoeq(autoeq));
-    } catch (e) {
-      showError(e);
-    }
+  const handleUpdateMasterAutoeq = (autoeq: AutoEqRealtimeConfig) => {
+    runConfigMutation(
+      (cur) => ({ ...cur, master_autoeq: autoeq }),
+      () => updateMasterAutoeq(autoeq),
+    );
   };
 
-  const handleCommitLearnedRef = async () => {
-    try {
-      setConfig(await commitLearnedReference());
-    } catch (e) {
-      showError(e);
-    }
+  const handleCommitLearnedRef = () => {
+    runConfigMutation(null, () => commitLearnedReference());
   };
 
-  const handleUpdateMic = async (mic: MicChainConfig) => {
-    try {
-      setConfig(await updateMicConfig(mic));
-    } catch (e) {
-      showError(e);
-    }
+  const handleUpdateMic = (mic: MicChainConfig) => {
+    runConfigMutation(
+      (cur) => ({ ...cur, mic }),
+      () => updateMicConfig(mic),
+    );
   };
 
-  const handleSaveSettings = async (params: {
+  const handleSaveSettings = (params: {
     destroyWebviewOnClose: boolean;
     startWithWindows: boolean;
     startMinimized: boolean;
     hearingSafety: HearingSafetyConfig;
     hotkeys: HotkeyConfig;
   }) => {
-    try {
-      setConfig(await updateGlobalSettings(params));
-    } catch (e) {
-      showError(e);
-    }
+    runConfigMutation(
+      (cur) => ({
+        ...cur,
+        destroy_webview_on_close: params.destroyWebviewOnClose,
+        start_with_windows: params.startWithWindows,
+        start_minimized: params.startMinimized,
+        hearing_safety: params.hearingSafety,
+        hotkeys: params.hotkeys,
+      }),
+      () => updateGlobalSettings(params),
+      true,
+    );
   };
 
-  const handleSaveProAudio = async (params: {
+  const handleSaveProAudio = (params: {
     resamplerQuality: ResamplerQuality;
     foregroundAutoswitchEnabled: boolean;
     foregroundRules: AutoSwitchRule[];
   }) => {
-    try {
-      setConfig(await updateProAudioSettings(params));
-      setSnapshot(await getEngineSnapshot());
-    } catch (e) {
-      showError(e);
-    }
+    runConfigMutation(
+      (cur) => ({
+        ...cur,
+        resampler_quality: params.resamplerQuality,
+        foreground_autoswitch_enabled: params.foregroundAutoswitchEnabled,
+        foreground_rules: params.foregroundRules,
+      }),
+      () => updateProAudioSettings(params),
+      true,
+    );
   };
 
   const handleResetDose = async () => {
@@ -426,6 +666,8 @@ export const App: React.FC = () => {
 
   const handleSetMasterVolume = async (vol: number) => {
     const clamped = Math.max(0, Math.min(1, vol));
+    const prevVol = visHudRef.current.systemVolume;
+    const prevMuted = visHudRef.current.systemMuted;
     setVisHud((h) => ({
       ...h,
       systemVolume: clamped,
@@ -434,17 +676,22 @@ export const App: React.FC = () => {
     try {
       const snap = await setSystemMasterVolume(clamped);
       setSnapshot(snap);
+      observeSnapshotWarning(snap);
     } catch (e) {
+      setVisHud((h) => ({ ...h, systemVolume: prevVol, systemMuted: prevMuted }));
       showError(e);
     }
   };
 
   const handleSetMasterMute = async (muted: boolean) => {
+    const prevMuted = visHudRef.current.systemMuted;
     setVisHud((h) => ({ ...h, systemMuted: muted }));
     try {
       const snap = await setSystemMasterMute(muted);
       setSnapshot(snap);
+      observeSnapshotWarning(snap);
     } catch (e) {
+      setVisHud((h) => ({ ...h, systemMuted: prevMuted }));
       showError(e);
     }
   };
@@ -461,6 +708,42 @@ export const App: React.FC = () => {
     }
   };
 
+  if (bootState === 'error') {
+    return (
+      <div
+        style={{
+          height: '100vh',
+          display: 'grid',
+          placeItems: 'center',
+          padding: 24,
+          color: 'var(--text-secondary)',
+        }}
+      >
+        <div
+          className="rack-panel"
+          style={{ maxWidth: 480, textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 12 }}
+          role="alert"
+        >
+          <Activity size={28} style={{ color: 'var(--sig-clip)', margin: '0 auto' }} />
+          <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--text-primary)' }}>
+            ไม่สามารถเชื่อมต่อกับ NadaEQ Audio Engine ได้
+          </div>
+          <div className="mono" style={{ fontSize: 12, color: 'var(--sig-clip)', wordBreak: 'break-word' }}>
+            {bootError ?? 'Unknown startup error'}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
+            <button
+              className="btn btn-primary"
+              onClick={() => setBootAttempt((n) => n + 1)}
+            >
+              <RefreshCw size={13} /> Retry Connection
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!config || !snapshot) {
     return (
       <div
@@ -471,7 +754,7 @@ export const App: React.FC = () => {
           color: 'var(--text-secondary)',
         }}
       >
-        <div style={{ textAlign: 'center' }}>
+        <div style={{ textAlign: 'center' }} role="status" aria-live="polite">
           <Activity size={28} style={{ color: 'var(--sig-accent)', marginBottom: 8 }} />
           <div className="mono">Initializing NadaEQ Rust Audio Engine...</div>
         </div>
@@ -486,6 +769,7 @@ export const App: React.FC = () => {
         snapshot={snapshot}
         visHud={visHud}
         installingDriver={installingDriver}
+        telemetryStale={telemetryStale}
         appVersion={aboutInfo?.version}
         onOpenAbout={() => setTab('about')}
         onToggleBypass={handleToggleBypass}
@@ -501,40 +785,46 @@ export const App: React.FC = () => {
       />
 
       <div className="workspace-body">
-        <aside className="side-nav">
+        <aside className="side-nav" aria-label="Workspace Navigation">
           <div className="nav-section-label">Workspace</div>
           <button
             className={`nav-btn ${tab === 'studio' ? 'active' : ''}`}
+            aria-current={tab === 'studio' ? 'page' : undefined}
             onClick={() => setTab('studio')}
           >
             <Sliders size={15} /> EQ & AutoEQ Studio
           </button>
           <button
             className={`nav-btn ${tab === 'fx' ? 'active' : ''}`}
+            aria-current={tab === 'fx' ? 'page' : undefined}
             onClick={() => setTab('fx')}
           >
             <Disc3 size={15} /> ViPER / FX Rack
           </button>
           <button
             className={`nav-btn ${tab === 'spatial' ? 'active' : ''}`}
+            aria-current={tab === 'spatial' ? 'page' : undefined}
             onClick={() => setTab('spatial')}
           >
             <Orbit size={15} /> Spatial 7.1 / HRTF
           </button>
           <button
             className={`nav-btn ${tab === 'apps' ? 'active' : ''}`}
+            aria-current={tab === 'apps' ? 'page' : undefined}
             onClick={() => setTab('apps')}
           >
             <AudioLines size={15} /> Per-App Mixer ({snapshot.active_apps.length})
           </button>
           <button
             className={`nav-btn ${tab === 'devices' ? 'active' : ''}`}
+            aria-current={tab === 'devices' ? 'page' : undefined}
             onClick={() => setTab('devices')}
           >
             <Headphones size={15} /> Device Priority & Mirror
           </button>
           <button
             className={`nav-btn ${tab === 'mic' ? 'active' : ''}`}
+            aria-current={tab === 'mic' ? 'page' : undefined}
             onClick={() => setTab('mic')}
           >
             <Mic size={15} /> Mic AI Studio
@@ -545,12 +835,14 @@ export const App: React.FC = () => {
           </div>
           <button
             className={`nav-btn ${tab === 'settings' ? 'active' : ''}`}
+            aria-current={tab === 'settings' ? 'page' : undefined}
             onClick={() => setTab('settings')}
           >
             <Settings size={15} /> Optimization & Hotkeys
           </button>
           <button
             className={`nav-btn ${tab === 'about' ? 'active' : ''}`}
+            aria-current={tab === 'about' ? 'page' : undefined}
             onClick={() => setTab('about')}
           >
             <Info size={15} /> About & License
@@ -560,14 +852,28 @@ export const App: React.FC = () => {
         <main className="main-stage">
           {errorToast && (
             <div
+              role="alert"
+              aria-live="assertive"
               className="pill-badge clip"
               style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)' }}
             >
               {errorToast}
             </div>
           )}
+          {warnToast && (
+            <div
+              role="alert"
+              aria-live="polite"
+              className="pill-badge warn"
+              style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)' }}
+            >
+              {warnToast}
+            </div>
+          )}
           {infoToast && (
             <div
+              role="status"
+              aria-live="polite"
               className="pill-badge safe"
               style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)' }}
             >
@@ -593,6 +899,9 @@ export const App: React.FC = () => {
                 {visHud.silenceFreeze && (
                   <span className="pill-badge accent mono">AutoEQ Silence Freeze</span>
                 )}
+                {telemetryStale && (
+                  <span className="pill-badge warn mono">Telemetry Stale</span>
+                )}
               </div>
               <div style={{ display: 'flex', gap: 4 }}>
                 {(
@@ -605,6 +914,7 @@ export const App: React.FC = () => {
                   <button
                     key={m}
                     className={`btn btn-sm ${visMode === m ? 'btn-primary' : ''}`}
+                    aria-pressed={visMode === m}
                     onClick={() => setVisMode(m)}
                   >
                     {label}
@@ -613,7 +923,7 @@ export const App: React.FC = () => {
               </div>
             </div>
             <div ref={visContainerRef} className="canvas-frame" style={{ height: 104 }}>
-              <canvas ref={visCanvasRef} />
+              <canvas ref={visCanvasRef} aria-label="Real-Time Audio Waveform and Oscilloscope" />
             </div>
           </section>
 
@@ -771,7 +1081,7 @@ export const App: React.FC = () => {
           {snapshot.active_autoswitch_rule ? ` • ${snapshot.active_autoswitch_rule}` : ''}
         </span>
         <span>
-          Resampler: {(config.resampler_quality ?? 'fast_cubic').replace('_', ' ').toUpperCase()} •{' '}
+          Resampler: {formatResamplerLabel(config.resampler_quality)} •{' '}
           {config.destroy_webview_on_close ? 'Zero-WebView Tray ON' : 'Keep-Alive Tray'}
         </span>
       </footer>

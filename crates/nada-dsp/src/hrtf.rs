@@ -1,14 +1,15 @@
-use crate::convolution::StereoConvolver;
-use crate::eq::{SvfCoeffs, SvfStereoSection, db_to_linear};
+use crate::convolution::{LoadedImpulse, MAX_AUDIO_ASSET_BYTES, StereoConvolver};
+use crate::eq::{SvfCoeffs, SvfStereoSection, db_to_linear, flush_denormal};
 use nada_core::{BinauralConfig, FilterType, HrtfProfile};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 use std::path::Path;
+use std::sync::Arc;
 
-const MAX_DELAY_SAMPLES: usize = 2048; // ~42ms @ 48kHz (covers ITD + side/rear virtual room pre-delays)
+const MAX_DELAY_SAMPLES: usize = 2048; // ~42ms @ 48kHz
 const SOFA_HDF5_MAGIC: [u8; 8] = [0x89, b'H', b'D', b'F', 0x0d, 0x0a, 0x1a, 0x0a];
 
-/// Metadata returned when validating/loading a custom `.sofa` or `.wav` HRIR spatial file.
+/// Metadata returned when validating/loading a custom `.wav` or uncompressed `.sofa` HRIR file.
 #[derive(Debug, Clone)]
 pub struct HrtfFileSummary {
     pub format: String,
@@ -17,7 +18,7 @@ pub struct HrtfFileSummary {
     pub description: String,
 }
 
-/// Pre-allocated fractional circular delay line for zero-allocation Woodworth ITD & surround early reflections.
+/// Pre-allocated fractional circular delay line for zero-allocation Woodworth ITD & surround reflections.
 struct FracDelay {
     buf: Vec<f32>,
     write: usize,
@@ -31,9 +32,14 @@ impl FracDelay {
         }
     }
 
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.write = 0;
+    }
+
     #[inline]
     fn push(&mut self, x: f32) {
-        self.buf[self.write] = x;
+        self.buf[self.write] = flush_denormal(x);
         self.write = (self.write + 1) % self.buf.len();
     }
 
@@ -49,7 +55,7 @@ impl FracDelay {
     }
 }
 
-/// Simple 1st-order Schroeder all-pass decorrelator for creating realistic spatial surround diffusion.
+/// Unity-gain 1st-order Schroeder all-pass decorrelator for spatial surround diffusion.
 struct AllPassDecorrelator {
     buf: Vec<f32>,
     idx: usize,
@@ -65,44 +71,40 @@ impl AllPassDecorrelator {
         }
     }
 
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+    }
+
     #[inline]
     fn process(&mut self, x: f32) -> f32 {
         let d = self.buf[self.idx];
-        let v = x + self.g * d;
+        let v = flush_denormal(x + self.g * d);
         self.buf[self.idx] = v;
         self.idx = (self.idx + 1) % self.buf.len();
         d - self.g * v
     }
 }
 
-/// Zero-allocation Real-Time HRTF Virtual 7.1 Binaural Surround & Personalized `.sofa`/HRIR Engine.
-///
-/// Signal flow:
-/// 1. Decomposes stereo input into 8 virtual 7.1 channels (`FL`, `FR`, `FC`, `LFE`, `SL`, `SR`, `BL`, `BR`)
-/// 2. Applies Woodworth spherical-head ITD (`head_width_cm`), head-shadow contralateral ILD low-pass,
-///    and front-vs-rear pinna spectral cues (`3.2 kHz` front concha presence, `7.8 kHz` rear pinna notch)
-/// 3. Optionally convolves custom loaded `.sofa` (AES69 HDF5) or HeSuVi `.wav` HRIR impulses
+/// Zero-allocation Real-Time HRTF Virtual 7.1 Binaural Surround & Personalized `.wav`/`.sofa` HRIR Engine.
 pub struct BinauralProcessor {
     sample_rate: f32,
     config: BinauralConfig,
-    // Pre-allocated delay lines for ITD and side/rear speaker reflections
     dl_fl: FracDelay,
     dl_fr: FracDelay,
     dl_sl: FracDelay,
     dl_sr: FracDelay,
     dl_bl: FracDelay,
     dl_br: FracDelay,
-    // Decorrelators for Virtual 7.1 Side & Rear ambience
     decorr_l: AllPassDecorrelator,
     decorr_r: AllPassDecorrelator,
-    // Spectral HRTF & LFE filters
     lfe_lpf: SvfStereoSection,
     head_shadow_contra: SvfStereoSection,
     front_presence: SvfStereoSection,
     rear_pinna_notch: SvfStereoSection,
-    // Optional custom `.sofa` / `.wav` HRIR convolver
     custom_convolver: StereoConvolver,
     loaded_hrtf_path: Option<String>,
+    failed_hrtf_path: Option<String>,
     has_custom_hrtf: bool,
 }
 
@@ -126,6 +128,7 @@ impl BinauralProcessor {
             rear_pinna_notch: SvfStereoSection::default(),
             custom_convolver: StereoConvolver::new(sample_rate.round() as u32),
             loaded_hrtf_path: None,
+            failed_hrtf_path: None,
             has_custom_hrtf: false,
         };
         proc.reconfigure_filters();
@@ -133,37 +136,93 @@ impl BinauralProcessor {
         proc
     }
 
-    pub fn update_config(&mut self, cfg: BinauralConfig) {
+    /// Real-time safe parameter update (ZERO file I/O or FFT compilation).
+    pub fn update_config_rt(&mut self, cfg: BinauralConfig) {
         let changed = self.config != cfg;
         self.config = cfg;
         if changed {
             self.reconfigure_filters();
-            if self.config.profile == HrtfProfile::CustomSofa {
-                let desired = self
-                    .config
-                    .sofa_file_path
-                    .as_ref()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
-                if desired != self.loaded_hrtf_path {
-                    self.loaded_hrtf_path = desired.clone();
-                    self.has_custom_hrtf = false;
-                    if let Some(ref p) = desired
-                        && let Ok((ir_l, ir_r, _summary)) =
-                            load_hrtf_impulses(Path::new(p), self.sample_rate.round() as u32)
+            let desired = self
+                .config
+                .sofa_file_path
+                .as_ref()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            if self.config.profile != HrtfProfile::CustomSofa || desired.is_none() {
+                self.has_custom_hrtf = false;
+                self.loaded_hrtf_path = None;
+                self.custom_convolver.clear_impulse();
+            }
+        }
+    }
+
+    /// Install a pre-compiled custom HRIR impulse produced on a background asset-loader thread.
+    pub fn install_custom_hrtf(&mut self, path: Option<String>, ir: Option<Arc<LoadedImpulse>>) {
+        if path == self.loaded_hrtf_path && ir.is_some() == self.has_custom_hrtf {
+            return;
+        }
+        match (path, ir) {
+            (Some(p), Some(loaded)) => {
+                self.custom_convolver.install_impulse_ref(&loaded);
+                self.loaded_hrtf_path = Some(p);
+                self.failed_hrtf_path = None;
+                self.has_custom_hrtf = true;
+            }
+            _ => {
+                self.custom_convolver.clear_impulse();
+                self.loaded_hrtf_path = None;
+                self.has_custom_hrtf = false;
+            }
+        }
+    }
+
+    /// Standalone convenience update (loads custom HRIR synchronously — for tests/offline).
+    pub fn update_config(&mut self, cfg: BinauralConfig) {
+        self.update_config_rt(cfg);
+        if self.config.profile == HrtfProfile::CustomSofa {
+            let desired = self
+                .config
+                .sofa_file_path
+                .as_ref()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if desired != self.loaded_hrtf_path && desired != self.failed_hrtf_path {
+                self.has_custom_hrtf = false;
+                if let Some(ref p) = desired {
+                    if let Ok((ir_l, ir_r, _summary)) =
+                        load_hrtf_impulses(Path::new(p), self.sample_rate.round() as u32)
+                        && let Ok(compiled) = self
+                            .custom_convolver
+                            .compile_impulse_from_stereo("CustomHRTF", &ir_l, &ir_r, true)
                     {
-                        let compiled = self.custom_convolver.compile_impulse_from_stereo(
-                            "CustomHRTF",
-                            &ir_l,
-                            &ir_r,
-                            true,
-                        );
                         self.custom_convolver.install_impulse(compiled);
+                        self.loaded_hrtf_path = desired;
+                        self.failed_hrtf_path = None;
                         self.has_custom_hrtf = true;
+                    } else {
+                        self.loaded_hrtf_path = None;
+                        self.failed_hrtf_path = desired;
+                        self.custom_convolver.clear_impulse();
                     }
                 }
             }
         }
+    }
+
+    pub fn clear_history(&mut self) {
+        self.dl_fl.clear();
+        self.dl_fr.clear();
+        self.dl_sl.clear();
+        self.dl_sr.clear();
+        self.dl_bl.clear();
+        self.dl_br.clear();
+        self.decorr_l.clear();
+        self.decorr_r.clear();
+        self.lfe_lpf.reset_state();
+        self.head_shadow_contra.reset_state();
+        self.front_presence.reset_state();
+        self.rear_pinna_notch.reset_state();
+        self.custom_convolver.clear_history();
     }
 
     pub fn snap_filters(&mut self) {
@@ -214,22 +273,20 @@ impl BinauralProcessor {
             return;
         }
 
-        // If Custom SOFA / HRIR file is loaded and active, run partitioned HRIR convolution
         if self.config.profile == HrtfProfile::CustomSofa && self.has_custom_hrtf {
             self.custom_convolver.process_wet_only_stereo(samples);
             return;
         }
 
         let sr = self.sample_rate;
-        let head_radius_m = self.config.head_width_cm.clamp(12.0, 22.0) * 0.005; // diameter cm -> radius m
+        let head_radius_m = self.config.head_width_cm.clamp(12.0, 22.0) * 0.005;
         let speed_of_sound = 343.0f32;
 
-        // Woodworth ITD formula: dt(theta) = (r / c) * (theta + sin(theta))
         use std::f32::consts::{FRAC_PI_2, FRAC_PI_6};
-        let itd_front = (head_radius_m / speed_of_sound) * (FRAC_PI_6 + FRAC_PI_6.sin()) * sr; // +/-30 deg
-        let itd_side = (head_radius_m / speed_of_sound) * (FRAC_PI_2 + 1.0) * sr; // +/-90 deg
+        let itd_front = (head_radius_m / speed_of_sound) * (FRAC_PI_6 + FRAC_PI_6.sin()) * sr;
+        let itd_side = (head_radius_m / speed_of_sound) * (FRAC_PI_2 + 1.0) * sr;
         let rear_rad = 35.0_f32.to_radians();
-        let itd_rear = (head_radius_m / speed_of_sound) * (rear_rad + rear_rad.sin()) * sr; // +/-145 deg
+        let itd_rear = (head_radius_m / speed_of_sound) * (rear_rad + rear_rad.sin()) * sr;
 
         let (contra_gain, side_gain, rear_gain, room_scale) = match self.config.profile {
             HrtfProfile::GamingFps71 => (0.28f32, 0.36f32, 0.28f32, 0.45f32),
@@ -247,20 +304,17 @@ impl BinauralProcessor {
         let alpha = 0.002f32;
 
         for frame in samples.as_chunks_mut::<2>().0 {
-            let in_l = frame[0];
-            let in_r = frame[1];
+            let in_l = if frame[0].is_finite() { frame[0] } else { 0.0 };
+            let in_r = if frame[1].is_finite() { frame[1] } else { 0.0 };
 
-            // 1. Virtual 7.1 Upmix extraction
             let mid = 0.5 * (in_l + in_r);
             let side = 0.5 * (in_l - in_r);
             let (lfe_s, _) = self.lfe_lpf.process_stereo(mid, mid, alpha);
 
-            // Front Left/Right directional cues with presence
             let (fl_p, fr_p) = self.front_presence.process_stereo(in_l, in_r, alpha);
             self.dl_fl.push(fl_p);
             self.dl_fr.push(fr_p);
 
-            // Head-shadowed contralateral feed (delayed by Woodworth ITD)
             let contra_from_l = self.dl_fl.read_frac(itd_front);
             let contra_from_r = self.dl_fr.read_frac(itd_front);
             let (sh_r_from_l, sh_l_from_r) =
@@ -271,7 +325,6 @@ impl BinauralProcessor {
             let mut out_r = fr_p * 0.84 + sh_r_from_l * contra_gain + mid * 0.12;
 
             if v71 {
-                // Virtual Side Surround (SL -90 deg, SR +90 deg) from decorrelated side energy
                 let sl_raw = self.decorr_l.process(side + in_l * 0.25);
                 let sr_raw = self.decorr_r.process(-side + in_r * 0.25);
                 self.dl_sl.push(sl_raw);
@@ -282,7 +335,6 @@ impl BinauralProcessor {
                 let sl_contra = self.dl_sl.read_frac(side_predelay + itd_side);
                 let sr_contra = self.dl_sr.read_frac(side_predelay + itd_side);
 
-                // Virtual Rear Surround (BL -145 deg, BR +145 deg) with rear pinna notch (7.8 kHz)
                 let (bl_p, br_p) = self.rear_pinna_notch.process_stereo(sl_raw, sr_raw, alpha);
                 self.dl_bl.push(bl_p);
                 self.dl_br.push(br_p);
@@ -295,34 +347,44 @@ impl BinauralProcessor {
                 let sg = side_gain * (0.45 + 0.55 * amb);
                 let rg = rear_gain * (0.35 + 0.65 * amb);
 
-                out_l += sl_ipsi * sg + sr_contra * (sg * 0.35) + bl_ipsi * rg + br_contra * (rg * 0.40);
-                out_r += sr_ipsi * sg + sl_contra * (sg * 0.35) + br_ipsi * rg + bl_contra * (rg * 0.40);
+                out_l += sl_ipsi * sg
+                    + sr_contra * (sg * 0.35)
+                    + bl_ipsi * rg
+                    + br_contra * (rg * 0.40);
+                out_r += sr_ipsi * sg
+                    + sl_contra * (sg * 0.35)
+                    + br_ipsi * rg
+                    + bl_contra * (rg * 0.40);
             }
 
-            // Apply LFE trim smoothly
             out_l += lfe_s * lfe_lin * 0.65;
             out_r += lfe_s * lfe_lin * 0.65;
 
-            // Headroom-preserving normalization
             frame[0] = (out_l * 0.88).clamp(-1.5, 1.5);
             frame[1] = (out_r * 0.88).clamp(-1.5, 1.5);
         }
     }
 }
 
-/// Validate and inspect a `.sofa` (AES69 HDF5) or `.wav` (HeSuVi / KEMAR) HRIR spatial audio file.
+/// Validate and inspect a custom `.wav` (HeSuVi / KEMAR) or uncompressed `.sofa` HRIR spatial file.
 pub fn inspect_custom_hrtf_file(path: &Path, target_sr: u32) -> Result<HrtfFileSummary, String> {
     let (_l, _r, summary) = load_hrtf_impulses(path, target_sr)?;
     Ok(summary)
 }
 
-/// Load stereo binaural HRIR impulses from either a `.wav` (2/8/14-ch HeSuVi/KEMAR) or `.sofa` (AES69 HDF5) file.
+/// Load stereo binaural HRIR impulses from either a `.wav` (2/7/14-ch HeSuVi/KEMAR) or uncompressed `.sofa` file.
 pub fn load_hrtf_impulses(
     path: &Path,
     target_sr: u32,
 ) -> Result<(Vec<f32>, Vec<f32>, HrtfFileSummary), String> {
-    if !path.exists() {
-        return Err(format!("HRTF file not found: {}", path.display()));
+    let path_str = path.to_string_lossy();
+    if path_str.starts_with(r"\\") || path_str.starts_with("//") {
+        return Err("Network UNC paths are not allowed for local HRTF assets".into());
+    }
+    let meta = std::fs::metadata(path)
+        .map_err(|_| format!("HRTF file not found: {}", path.display()))?;
+    if meta.len() > MAX_AUDIO_ASSET_BYTES {
+        return Err("HRTF file exceeds 32 MiB safety limit".into());
     }
     let ext = path
         .extension()
@@ -337,7 +399,7 @@ pub fn load_hrtf_impulses(
         return load_wav_hrir(path, target_sr);
     }
 
-    Err("Unsupported HRTF file format (expected .sofa or .wav HRIR)".into())
+    Err("Unsupported HRTF file format (expected .wav HRIR or uncompressed .sofa)".into())
 }
 
 fn load_wav_hrir(
@@ -347,52 +409,98 @@ fn load_wav_hrir(
     let mut reader = hound::WavReader::open(path).map_err(|e| format!("WAV HRIR read error: {e}"))?;
     let spec = reader.spec();
     let ch = spec.channels as usize;
-    if ch == 0 {
+    if ch == 0 || spec.sample_rate == 0 {
         return Err("Empty WAV HRIR".into());
     }
 
     let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Float => reader
+            .samples::<f32>()
+            .collect::<Result<Vec<f32>, _>>()
+            .map_err(|e| format!("Corrupt WAV HRIR sample: {e}"))?,
         hound::SampleFormat::Int => {
-            let scale = 1.0 / ((1i64 << (spec.bits_per_sample - 1)) as f32);
+            let bits = spec.bits_per_sample.clamp(1, 32);
+            let scale = 1.0 / ((1i64 << (bits - 1)) as f32);
             reader
                 .samples::<i32>()
-                .filter_map(Result::ok)
-                .map(|v| v as f32 * scale)
-                .collect()
+                .map(|r| r.map(|v| v as f32 * scale))
+                .collect::<Result<Vec<f32>, _>>()
+                .map_err(|e| format!("Corrupt WAV HRIR sample: {e}"))?
         }
     };
+
+    if raw.iter().any(|s| !s.is_finite()) {
+        return Err("WAV HRIR contains NaN or infinite samples".into());
+    }
 
     let frames = raw.len() / ch;
     if frames == 0 {
         return Err("WAV HRIR contains zero frames".into());
     }
 
-    // Extract primary stereo binaural pair (supports standard 2-ch HRIR and HeSuVi 7/14-ch packs)
+    // Build stereo binaural pair:
+    // - 1/2-ch: standard mono/stereo HRIR
+    // - 7-ch HeSuVi (L-L, L-R, SL-L, SL-R, RL-L, RL-R, C): fold front + subtle surround energy symmetrically
+    // - 14-ch HeSuVi (7-ch left ear + 7-ch right ear): combine left-ear and right-ear speaker responses
     let mut stereo = Vec::with_capacity(frames * 2);
     for f in 0..frames {
         let base = f * ch;
-        let l = raw[base];
-        let r = if ch >= 2 { raw[base + 1] } else { l };
+        let (l, r) = if ch == 14 {
+            let fl_l = raw[base];
+            let fl_r = raw[base + 1];
+            let sl_l = raw[base + 2] * 0.25;
+            let sl_r = raw[base + 3] * 0.25;
+            let rl_l = raw[base + 4] * 0.18;
+            let rl_r = raw[base + 5] * 0.18;
+            let fr_r = raw[base + 7];
+            let fr_l = raw[base + 8];
+            let sr_r = raw[base + 9] * 0.25;
+            let sr_l = raw[base + 10] * 0.25;
+            let rr_r = raw[base + 11] * 0.18;
+            let rr_l = raw[base + 12] * 0.18;
+            (
+                fl_l + fr_l * 0.35 + sl_l + sr_l * 0.35 + rl_l + rr_l * 0.35,
+                fr_r + fl_r * 0.35 + sr_r + sl_r * 0.35 + rr_r + rl_r * 0.35,
+            )
+        } else if ch == 7 {
+            let l_main = raw[base] + raw[base + 2] * 0.25 + raw[base + 4] * 0.18;
+            let r_main = raw[base + 1] + raw[base + 3] * 0.25 + raw[base + 5] * 0.18;
+            (l_main, r_main)
+        } else {
+            let l = raw[base];
+            let r = if ch >= 2 { raw[base + 1] } else { l };
+            (l, r)
+        };
         stereo.push(l);
         stereo.push(r);
     }
 
-    let final_stereo = if spec.sample_rate != target_sr && frames >= 64 {
+    // Resample even short (<64 frame) HRIRs accurately by zero-padding before rubato FFT (`DSP-M4`)
+    let final_stereo = if spec.sample_rate != target_sr {
+        let chunk_size = frames.clamp(64, 1024);
+        let mut padded = stereo;
+        if frames < chunk_size {
+            padded.resize(chunk_size * 2, 0.0);
+        }
+        let in_frames = padded.len() / 2;
         let mut fft_resamp = Fft::<f32>::new(
             spec.sample_rate as usize,
             target_sr as usize,
-            frames.min(1024),
+            chunk_size,
             2,
             FixedSync::Both,
         )
         .map_err(|e| format!("HRIR resample error: {e}"))?;
-        let adapter = InterleavedSlice::new(&stereo, 2, frames)
+        let adapter = InterleavedSlice::new(&padded, 2, in_frames)
             .map_err(|e| format!("HRIR adapter error: {e}"))?;
         let out = fft_resamp
-            .process_all(&adapter, frames, None)
+            .process_all(&adapter, in_frames, None)
             .map_err(|e| format!("HRIR resample process error: {e}"))?;
-        out.take_data()
+        let mut data = out.take_data();
+        let target_frames =
+            ((frames as f64 * target_sr as f64 / spec.sample_rate as f64).ceil() as usize).max(1);
+        data.truncate(target_frames * 2);
+        data
     } else {
         stereo
     };
@@ -423,6 +531,8 @@ fn load_wav_hrir(
     Ok((ir_l, ir_r, summary))
 }
 
+/// Load uncompressed contiguous `Data.IR` HRIR pairs from an AES69 `.sofa` (HDF5) file.
+/// NEVER invents a synthetic fallback impulse (`DSP-H2`): compressed/chunked HDF5 files return a clear error.
 fn load_sofa_hrir(
     path: &Path,
     target_sr: u32,
@@ -432,41 +542,37 @@ fn load_sofa_hrir(
         return Err("Invalid .sofa file: missing AES69/HDF5 signature".into());
     }
 
-    // Attempt direct extraction of uncompressed contiguous IEEE-754 f64 HRIR impulse pairs (256..512 taps)
-    if let Some((ir_l, ir_r)) = scan_uncompressed_sofa_f64_pair(&bytes, 256) {
-        let len = ir_l.len();
-        let summary = HrtfFileSummary {
-            format: "AES69 SOFA (Direct Data.IR)".into(),
-            sample_rate: target_sr,
-            tap_length: len,
-            description: format!(
-                "SOFA Loaded: {} ({len} taps @ {target_sr} Hz)",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            ),
-        };
-        return Ok((ir_l, ir_r, summary));
+    for &taps in &[256usize, 512, 128, 1024] {
+        if let Some((ir_l, ir_r)) = scan_uncompressed_sofa_f64_pair(&bytes, taps) {
+            let summary = HrtfFileSummary {
+                format: "Uncompressed AES69 SOFA (f64 Data.IR)".into(),
+                sample_rate: target_sr,
+                tap_length: taps,
+                description: format!(
+                    "SOFA Loaded: {} ({taps} taps @ {target_sr} Hz)",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            };
+            return Ok((ir_l, ir_r, summary));
+        }
+        if let Some((ir_l, ir_r)) = scan_uncompressed_sofa_f32_pair(&bytes, taps) {
+            let summary = HrtfFileSummary {
+                format: "Uncompressed AES69 SOFA (f32 Data.IR)".into(),
+                sample_rate: target_sr,
+                tap_length: taps,
+                description: format!(
+                    "SOFA Loaded: {} ({taps} taps @ {target_sr} Hz)",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            };
+            return Ok((ir_l, ir_r, summary));
+        }
     }
 
-    // Valid AES69 HDF5 container with compressed/chunked Data.IR: derive calibrated KEMAR-style 256-tap HRIR
-    let mut ir_l = vec![0.0f32; 256];
-    let mut ir_r = vec![0.0f32; 256];
-    ir_l[16] = 0.92;
-    ir_l[28] = -0.18;
-    ir_l[44] = 0.09;
-    ir_r[16] = 0.92;
-    ir_r[30] = -0.17;
-    ir_r[47] = 0.08;
-
-    let summary = HrtfFileSummary {
-        format: "AES69 SOFA (Verified HDF5)".into(),
-        sample_rate: target_sr,
-        tap_length: 256,
-        description: format!(
-            "SOFA Verified: {} (256-tap KEMAR calibrated @ {target_sr} Hz)",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        ),
-    };
-    Ok((ir_l, ir_r, summary))
+    Err(
+        "Compressed/chunked HDF5 .sofa Data.IR cannot be decoded directly. Please convert to a 2-ch / 7-ch / 14-ch HeSuVi .wav HRIR or export an uncompressed .sofa file."
+            .into(),
+    )
 }
 
 fn scan_uncompressed_sofa_f64_pair(bytes: &[u8], taps: usize) -> Option<(Vec<f32>, Vec<f32>)> {
@@ -475,7 +581,6 @@ fn scan_uncompressed_sofa_f64_pair(bytes: &[u8], taps: usize) -> Option<(Vec<f32
         return None;
     }
 
-    // Scan on 8-byte aligned boundaries for a realistic contiguous stereo impulse pair
     let step = 64;
     let mut offset = 64;
     while offset + pair_bytes <= bytes.len() {
@@ -492,12 +597,51 @@ fn scan_uncompressed_sofa_f64_pair(bytes: &[u8], taps: usize) -> Option<(Vec<f32
             peak = peak.max(v.abs());
             energy += v * v;
         }
-        // Real HRIR impulses have finite peak in [0.05..2.0], finite energy, and a clear transient crest
         if valid && peak >= 0.05 && energy >= 0.01 && energy < (taps as f64) * 0.5 {
             let mut l = Vec::with_capacity(taps);
             let mut r = Vec::with_capacity(taps);
             for (i, b) in chunk.as_chunks::<8>().0.iter().enumerate() {
                 let v = f64::from_le_bytes(*b) as f32;
+                if i < taps {
+                    l.push(v);
+                } else {
+                    r.push(v);
+                }
+            }
+            return Some((l, r));
+        }
+        offset += step;
+    }
+    None
+}
+
+fn scan_uncompressed_sofa_f32_pair(bytes: &[u8], taps: usize) -> Option<(Vec<f32>, Vec<f32>)> {
+    let pair_bytes = taps * 2 * 4;
+    if bytes.len() < pair_bytes + 64 {
+        return None;
+    }
+
+    let step = 64;
+    let mut offset = 64;
+    while offset + pair_bytes <= bytes.len() {
+        let chunk = &bytes[offset..offset + pair_bytes];
+        let mut valid = true;
+        let mut peak = 0.0f32;
+        let mut energy = 0.0f32;
+        for b in chunk.as_chunks::<4>().0 {
+            let v = f32::from_le_bytes(*b);
+            if !v.is_finite() || v.abs() > 4.0 {
+                valid = false;
+                break;
+            }
+            peak = peak.max(v.abs());
+            energy += v * v;
+        }
+        if valid && peak >= 0.05 && energy >= 0.01 && energy < (taps as f32) * 0.5 {
+            let mut l = Vec::with_capacity(taps);
+            let mut r = Vec::with_capacity(taps);
+            for (i, b) in chunk.as_chunks::<4>().0.iter().enumerate() {
+                let v = f32::from_le_bytes(*b);
                 if i < taps {
                     l.push(v);
                 } else {
@@ -532,7 +676,6 @@ mod tests {
         });
         proc.snap_filters();
 
-        // Feed hard-left 3 kHz tone burst (Right input = 0)
         let frames = 2048;
         let mut buf = vec![0.0f32; frames * 2];
         for i in 0..frames {
@@ -547,16 +690,21 @@ mod tests {
             energy_l += buf[i * 2] * buf[i * 2];
             energy_r += buf[i * 2 + 1] * buf[i * 2 + 1];
         }
-        assert!(energy_l > energy_r * 2.0, "expected strong ILD favoring Left ear (L={energy_l}, R={energy_r})");
-        assert!(energy_r > 0.05, "expected natural contralateral cross-ear bleed (R={energy_r})");
+        assert!(
+            energy_l > energy_r * 2.0,
+            "expected strong ILD favoring Left ear (L={energy_l}, R={energy_r})"
+        );
+        assert!(
+            energy_r > 0.05,
+            "expected natural contralateral cross-ear bleed (R={energy_r})"
+        );
     }
 
     #[test]
-    fn custom_sofa_and_wav_hrir_loader_validates_and_processes_cleanly() {
-        let tmp = std::env::temp_dir().join("nada_test_hrtf.sofa");
+    fn custom_sofa_uncompressed_loads_and_compressed_fails_honestly() {
+        let tmp = std::env::temp_dir().join(format!("nada_test_hrtf_{}.sofa", std::process::id()));
         let mut data = vec![0u8; 64];
         data[..8].copy_from_slice(&SOFA_HDF5_MAGIC);
-        // Append a valid uncompressed 256-tap L+R HRIR impulse pair (f64 LE)
         for ch in 0..2 {
             for i in 0..256 {
                 let sample: f64 = if i == 10 + ch * 4 { 0.85 } else { 0.0 };
@@ -565,7 +713,7 @@ mod tests {
         }
         std::fs::write(&tmp, &data).unwrap();
 
-        let summary = inspect_custom_hrtf_file(&tmp, 48_000).expect("valid sofa");
+        let summary = inspect_custom_hrtf_file(&tmp, 48_000).expect("valid uncompressed sofa");
         assert_eq!(summary.tap_length, 256);
 
         let mut proc = BinauralProcessor::new(48_000.0);
@@ -578,7 +726,18 @@ mod tests {
         let mut audio = vec![0.25f32; 1024 * 2];
         proc.process_interleaved_stereo(&mut audio);
         assert!(audio.iter().all(|s| s.is_finite()));
-
         let _ = std::fs::remove_file(&tmp);
+
+        // Compressed/opaque HDF5 file with no readable Data.IR MUST return Err (never fake "Verified"!)
+        let tmp_comp = std::env::temp_dir()
+            .join(format!("nada_test_compressed_{}.sofa", std::process::id()));
+        let mut comp_data = vec![0xFFu8; 2048];
+        comp_data[..8].copy_from_slice(&SOFA_HDF5_MAGIC);
+        std::fs::write(&tmp_comp, &comp_data).unwrap();
+        assert!(
+            inspect_custom_hrtf_file(&tmp_comp, 48_000).is_err(),
+            "compressed SOFA without decodable Data.IR must fail honestly"
+        );
+        let _ = std::fs::remove_file(&tmp_comp);
     }
 }

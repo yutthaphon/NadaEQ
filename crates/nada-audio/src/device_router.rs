@@ -1,4 +1,6 @@
-use crate::watchdog::{is_forbidden_output_device, looks_like_virtual_audio_device};
+use crate::watchdog::{
+    is_forbidden_output_device, looks_like_handsfree_telephony, looks_like_virtual_audio_device,
+};
 use nada_core::{DeviceProfile, DeviceStatus, GlobalConfig, LiveDeviceInfo, OutputTarget};
 use std::collections::{HashMap, HashSet};
 use wasapi::{DeviceEnumerator, DeviceState, Direction, Role};
@@ -59,21 +61,32 @@ pub fn resolve_primary_and_mirrors(
             break;
         }
         if let Some(saved_name) = config.device_name_memory.get(prio_id)
-            && let Some(dev) = active_physical
-                .iter()
-                .find(|d| d.friendly_name.eq_ignore_ascii_case(saved_name))
-            {
-                chosen_primary = Some(*dev);
-                break;
-            }
+            && let Some(dev) = active_physical.iter().find(|d| {
+                d.friendly_name.eq_ignore_ascii_case(saved_name)
+                    && !is_forbidden_output_device(&d.device_id, sink_id, vmic_id)
+            })
+        {
+            chosen_primary = Some(*dev);
+            break;
+        }
     }
 
-    // 2. If none from Priority List is active, pick non-virtual physical active device (preferring system default)
+    // 2. If none from Priority List is active, pick non-virtual, non-handsfree physical active device
     if chosen_primary.is_none() {
         chosen_primary = active_physical
             .iter()
             .copied()
-            .find(|d| d.is_system_default && !looks_like_virtual_audio_device(&d.friendly_name))
+            .find(|d| {
+                d.is_system_default
+                    && !looks_like_virtual_audio_device(&d.friendly_name)
+                    && !looks_like_handsfree_telephony(&d.friendly_name)
+            })
+            .or_else(|| {
+                active_physical.iter().copied().find(|d| {
+                    !looks_like_virtual_audio_device(&d.friendly_name)
+                        && !looks_like_handsfree_telephony(&d.friendly_name)
+                })
+            })
             .or_else(|| {
                 active_physical
                     .iter()
@@ -137,17 +150,20 @@ pub fn resolve_app_output(
                         is_fallback: false,
                     };
                 }
-                // Friendly-name recovery if USB port changed
+                // Friendly-name recovery if USB port changed (re-checking Anti-Loop Guard on resolved ID!)
                 if let Some(saved_name) = config.device_name_memory.get(pinned_id)
                     && let Some(dev) = discovered.iter().find(|d| {
-                        d.is_active && d.friendly_name.eq_ignore_ascii_case(saved_name)
-                    }) {
-                        return AppRouteResolution {
-                            active_device_id: Some(dev.device_id.clone()),
-                            active_device_name: dev.friendly_name.clone(),
-                            is_fallback: false,
-                        };
-                    }
+                        d.is_active
+                            && d.friendly_name.eq_ignore_ascii_case(saved_name)
+                            && !is_forbidden_output_device(&d.device_id, sink_id, vmic_id)
+                    })
+                {
+                    return AppRouteResolution {
+                        active_device_id: Some(dev.device_id.clone()),
+                        active_device_name: dev.friendly_name.clone(),
+                        is_fallback: false,
+                    };
+                }
             }
             // Pinned device is unplugged -> fallback cleanly to highest-priority active physical device
             AppRouteResolution {
@@ -159,7 +175,41 @@ pub fn resolve_app_output(
     }
 }
 
-/// Enumerate active Render or Capture devices from Windows WASAPI.
+/// Read device sample rate from Windows' read-only `PKEY_AudioEngine_DeviceFormat` registry
+/// property store without ever activating `IAudioClient` (prevents poking Bluetooth HFP drivers!).
+fn read_sample_rate_from_property_store(device_id: &str) -> Option<u32> {
+    use windows::Win32::Media::Audio::{
+        IMMDeviceEnumerator, MMDeviceEnumerator, PKEY_AudioEngine_DeviceFormat, WAVEFORMATEX,
+    };
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
+    use windows::Win32::System::Variant::VT_BLOB;
+    use windows::core::HSTRING;
+
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let wid = HSTRING::from(device_id);
+        let dev = enumerator.GetDevice(&wid).ok()?;
+        let store = dev.OpenPropertyStore(STGM_READ).ok()?;
+        let prop = store.GetValue(&PKEY_AudioEngine_DeviceFormat).ok()?;
+        let inner = &prop.Anonymous.Anonymous;
+        if inner.vt == VT_BLOB {
+            let blob = inner.Anonymous.blob;
+            if (blob.cbSize as usize) >= std::mem::size_of::<WAVEFORMATEX>()
+                && !blob.pBlobData.is_null()
+            {
+                let wf = std::ptr::read_unaligned(blob.pBlobData as *const WAVEFORMATEX);
+                let sr = wf.nSamplesPerSec;
+                if (8_000..=384_000).contains(&sr) {
+                    return Some(sr);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Enumerate active Render or Capture devices from Windows WASAPI without activating `IAudioClient`.
 pub fn enumerate_wasapi_devices(direction: Direction) -> Vec<DiscoveredDevice> {
     let _ = wasapi::initialize_mta();
     let Ok(enumerator) = DeviceEnumerator::new() else {
@@ -190,12 +240,11 @@ pub fn enumerate_wasapi_devices(direction: Direction) -> Vec<DiscoveredDevice> {
             .get_state()
             .map(|s| s == DeviceState::Active)
             .unwrap_or(false);
-        let sample_rate = dev
-            .get_iaudioclient()
-            .ok()
-            .and_then(|ac| ac.get_mixformat().ok())
-            .map(|wf| wf.get_samplespersec())
-            .unwrap_or(48_000);
+        let sample_rate = if direction == Direction::Render && is_active {
+            read_sample_rate_from_property_store(&device_id).unwrap_or(48_000)
+        } else {
+            48_000
+        };
 
         out.push(DiscoveredDevice {
             is_system_default: default_id.as_deref() == Some(device_id.as_str()),
@@ -229,9 +278,7 @@ pub fn build_live_device_list(
         let is_designated_sink = sink_id == Some(d.device_id.as_str());
         let is_primary_active = primary_id == Some(d.device_id.as_str());
         let prof = config.devices.get(&d.device_id);
-        let status = if !d.is_active {
-            DeviceStatus::Disconnected
-        } else if is_primary_active || prof.map(|p| p.mirror_enabled).unwrap_or(false) {
+        let status = if is_primary_active || prof.map(|p| p.mirror_enabled).unwrap_or(false) {
             DeviceStatus::Active
         } else {
             DeviceStatus::Standby
@@ -335,6 +382,7 @@ pub fn sync_discovered_into_config(discovered: &[DiscoveredDevice], config: &mut
         let is_sink = sink_id.as_deref() == Some(d.device_id.as_str());
         if !is_sink
             && !looks_like_virtual_audio_device(&d.friendly_name)
+            && !looks_like_handsfree_telephony(&d.friendly_name)
             && !config.device_priority.contains(&d.device_id)
         {
             config.device_priority.push(d.device_id.clone());
@@ -358,9 +406,11 @@ mod tests {
 
     #[test]
     fn priority_fallback_and_auto_reconnect() {
-        let mut cfg = GlobalConfig::default();
-        cfg.virtual_sink_id = Some("sink_virtual".into());
-        cfg.device_priority = vec!["usb_dac".into(), "bt_headset".into(), "realtek_spk".into()];
+        let mut cfg = GlobalConfig {
+            virtual_sink_id: Some("sink_virtual".into()),
+            device_priority: vec!["usb_dac".into(), "bt_headset".into(), "realtek_spk".into()],
+            ..GlobalConfig::default()
+        };
         cfg.device_name_memory
             .insert("usb_dac".into(), "FiiO K7 USB DAC".into());
 
@@ -422,9 +472,11 @@ mod tests {
 
     #[test]
     fn mirror_devices_resolved_excluding_primary_and_sink() {
-        let mut cfg = GlobalConfig::default();
-        cfg.virtual_sink_id = Some("sink_virtual".into());
-        cfg.device_priority = vec!["usb_dac".into(), "bt_headset".into()];
+        let mut cfg = GlobalConfig {
+            virtual_sink_id: Some("sink_virtual".into()),
+            device_priority: vec!["usb_dac".into(), "bt_headset".into()],
+            ..GlobalConfig::default()
+        };
         let mut bt_prof = DeviceProfile::new("bt_headset", "Tronsmart T6 Mini");
         bt_prof.mirror_enabled = true;
         bt_prof.delay_ms = 120.0;
@@ -438,5 +490,35 @@ mod tests {
         let r = resolve_primary_and_mirrors(&devs, &cfg);
         assert_eq!(r.primary_device_id.as_deref(), Some("usb_dac"));
         assert_eq!(r.mirror_device_ids, vec!["bt_headset".to_string()]);
+    }
+
+    #[test]
+    fn name_fallback_never_routes_to_forbidden_sink_or_virtual_mic() {
+        let mut cfg = GlobalConfig {
+            virtual_sink_id: Some("sink_id".into()),
+            device_priority: vec!["old_pinned_id".into(), "realtek_spk".into()],
+            ..GlobalConfig::default()
+        };
+        cfg.mic.output_virtual_mic_id = Some("vmic_id".into());
+        // Suppose Windows reused friendly name of an old pinned ID onto the virtual mic!
+        cfg.device_name_memory
+            .insert("old_pinned_id".into(), "Shared Cable Name".into());
+
+        let devs = vec![
+            make_dev("sink_id", "CABLE Input", true, true),
+            make_dev("vmic_id", "Shared Cable Name", true, false),
+            make_dev("realtek_spk", "Realtek Speakers", true, false),
+        ];
+        let primary = resolve_primary_and_mirrors(&devs, &cfg);
+        assert_eq!(primary.primary_device_id.as_deref(), Some("realtek_spk"));
+
+        let resolved = resolve_app_output(
+            &OutputTarget::Pinned("old_pinned_id".into()),
+            &devs,
+            &cfg,
+            &primary,
+        );
+        assert_eq!(resolved.active_device_id.as_deref(), Some("realtek_spk"));
+        assert!(resolved.is_fallback);
     }
 }

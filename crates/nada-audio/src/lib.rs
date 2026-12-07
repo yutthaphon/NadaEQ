@@ -2,8 +2,10 @@ pub mod device_router;
 pub mod driver_installer;
 pub mod foreground_watcher;
 pub mod loopback_capture;
+pub mod mixer;
 pub mod policy_config;
 pub mod resampler_mixer;
+pub mod rt_thread;
 pub mod session_manager;
 pub mod system_volume;
 pub mod watchdog;
@@ -15,22 +17,29 @@ use device_router::{
 use loopback_capture::{
     CaptureStreamWorker, INTERNAL_SAMPLE_RATE, MicStudioWorker, OutputRenderWorker,
 };
+use mixer::{AppMixStreamState, drain_app_into_mix};
 use nada_core::{
-    AppRule, AutoEqRealtimeConfig, DeviceProfile, EngineMode, EngineSnapshot, GlobalConfig,
-    LiveAppSession, MicChainConfig, store,
+    AppRule, AutoEqRealtimeConfig, AutoSwitchRule, DeviceProfile, EngineMode, EngineSnapshot,
+    EqProfile, GlobalConfig, HrtfProfile, LiveAppSession, MicChainConfig, PhaseMode, store,
 };
-use nada_dsp::{DeviceMasterPipeline, RealtimeAnalyzer, TelemetrySnapshot, UnmaskingBus};
+use nada_dsp::{
+    DeviceMasterPipeline, LoadedImpulse, RealtimeAnalyzer, StereoConvolver, TelemetrySnapshot,
+    UnmaskingBus,
+};
 use parking_lot::{Mutex, RwLock};
+use policy_config::RoleDefaults;
+use rt_thread::{PreparedDeviceAssets, RtAudioThreadGuard, VersionedSlot};
 use session_manager::{FastMeterPoller, SessionScanner};
-use system_volume::{
-    RenderVolTarget, SharedSystemVolume, SyncRoutingInfo, SystemVolumePoller,
-    copy_endpoint_volume_current_thread, copy_endpoint_volume_mta, read_endpoint_volume_mta,
-};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use system_volume::{
+    RenderVolTarget, SharedSystemVolume, SyncRoutingInfo, SystemVolumePoller,
+    copy_endpoint_volume_current_thread, copy_endpoint_volume_mta, read_endpoint_volume_mta,
+};
 use wasapi::{DeviceEnumerator, DeviceEventCallbacks, Direction};
 use watchdog::{SafeExitWatchdog, is_forbidden_output_device};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -94,8 +103,6 @@ struct RtAudioState {
     global_bypass: bool,
     primary_device_id: Option<String>,
     mirror_device_ids: Vec<String>,
-    effective_preview_profile: DeviceProfile,
-    effective_master_autoeq: AutoEqRealtimeConfig,
     passive_capture: Option<CaptureStreamWorker>,
     app_captures: HashMap<u32, (String, CaptureStreamWorker)>,
     /// Pre-resolved output device targets & mute-by-solo flag per active `root_pid`
@@ -110,8 +117,6 @@ impl Default for RtAudioState {
             global_bypass: false,
             primary_device_id: None,
             mirror_device_ids: Vec::new(),
-            effective_preview_profile: DeviceProfile::new("preview", "Preview"),
-            effective_master_autoeq: AutoEqRealtimeConfig::default(),
             passive_capture: None,
             app_captures: HashMap::new(),
             app_routing: HashMap::new(),
@@ -120,38 +125,73 @@ impl Default for RtAudioState {
     }
 }
 
+/// Compute effective `(DeviceProfile, AutoEqRealtimeConfig)` consistently for BOTH
+/// `update_config` and `discovery_loop` so Auto-Switch overlays never flicker (`ENG-M1`).
+fn compute_effective_profile(
+    base: &DeviceProfile,
+    base_autoeq: &AutoEqRealtimeConfig,
+    matched_rule: Option<&AutoSwitchRule>,
+    all_presets: &[EqProfile],
+) -> (DeviceProfile, AutoEqRealtimeConfig) {
+    if let Some(rule) = matched_rule {
+        foreground_watcher::apply_autoswitch_overlay(base, base_autoeq, rule, all_presets)
+    } else {
+        (base.clone(), base_autoeq.clone())
+    }
+}
+
 /// Main coordinator managing Windows audio discovery, hot-plug priority fallback/reconnect,
-/// per-app isolation, high-res 3ms real-time DSP pump, 66Hz per-app metering, mic studio,
-/// safe exit watchdog, and zero-allocation binary telemetry.
+/// per-app isolation, MMCSS Pro Audio 3ms RT DSP pump, off-RT asset compilation, debounced
+/// atomic persistence, 3-role crash-safe watchdog, and binary telemetry.
 pub struct AudioEngine {
     config: Arc<RwLock<GlobalConfig>>,
+    config_rev: AtomicU64,
     snapshot: Arc<RwLock<EngineSnapshot>>,
     telemetry: Arc<RwLock<TelemetrySnapshot>>,
     app_meters: Arc<RwLock<AppMeterList>>,
     pid_root_map: Arc<RwLock<HashMap<u32, u32>>>,
     learned_reference: Arc<RwLock<[f32; nada_core::AUTOEQ_RT_BAND_COUNT]>>,
+    last_warning: Arc<RwLock<Option<String>>>,
+    matched_autoswitch: Arc<RwLock<Option<AutoSwitchRule>>>,
+    factory_presets: Vec<EqProfile>,
     visualizer_active: Arc<AtomicBool>,
     rta_active: Arc<AtomicBool>,
     snapshot_seq: AtomicU64,
     test_signal_enabled: Arc<AtomicBool>,
     global_bypass: Arc<AtomicBool>,
     device_dirty: Arc<AtomicBool>,
+    backoff_reset: Arc<AtomicBool>,
+    asset_dirty: Arc<AtomicBool>,
+    save_dirty: Arc<AtomicBool>,
     reset_dose_flag: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
+    shutdown_done: AtomicBool,
     watchdog: Arc<Mutex<SafeExitWatchdog>>,
     mic_worker: Arc<Mutex<Option<MicStudioWorker>>>,
     shared_sys_vol: Arc<SharedSystemVolume>,
+    preview_profile_slot: Arc<VersionedSlot<DeviceProfile>>,
+    preview_autoeq_slot: Arc<VersionedSlot<AutoEqRealtimeConfig>>,
+    preview_assets_slot: Arc<VersionedSlot<PreparedDeviceAssets>>,
+    device_assets_slots: Arc<Mutex<HashMap<String, Arc<VersionedSlot<PreparedDeviceAssets>>>>>,
     rt_state: Arc<Mutex<RtAudioState>>,
     discovery_thread: Mutex<Option<JoinHandle<()>>>,
     rt_pump_thread: Mutex<Option<JoinHandle<()>>>,
     meter_thread: Mutex<Option<JoinHandle<()>>>,
     sys_vol_thread: Mutex<Option<JoinHandle<()>>>,
+    asset_thread: Mutex<Option<JoinHandle<()>>>,
+    saver_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl AudioEngine {
     pub fn start(initial_config: GlobalConfig) -> Arc<Self> {
-        // Recover any orphaned virtual-sink state from a prior crash or power cut on an isolated
-        // MTA worker thread so the Tauri GUI main thread stays clean STA for `OleInitialize`!
+        Self::start_with_warning(initial_config, None)
+    }
+
+    pub fn start_with_warning(
+        mut initial_config: GlobalConfig,
+        initial_warning: Option<String>,
+    ) -> Arc<Self> {
+        initial_config.sanitize();
         let _ = thread::spawn(SafeExitWatchdog::recover_orphaned_state_on_startup).join();
 
         let (init_sys_vol, init_sys_muted) = read_endpoint_volume_mta(None).unwrap_or((1.0, false));
@@ -163,6 +203,9 @@ impl AudioEngine {
         let rta_active = Arc::new(AtomicBool::new(true));
         let test_signal_enabled = Arc::new(AtomicBool::new(false));
         let device_dirty = Arc::new(AtomicBool::new(true));
+        let backoff_reset = Arc::new(AtomicBool::new(false));
+        let asset_dirty = Arc::new(AtomicBool::new(true));
+        let save_dirty = Arc::new(AtomicBool::new(false));
         let reset_dose_flag = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let mic_cfg = initial_config.mic.clone();
@@ -183,39 +226,61 @@ impl AudioEngine {
             active_autoswitch_rule: None,
             system_volume: init_sys_vol,
             system_muted: init_sys_muted,
+            config_rev: 1,
+            last_warning: initial_warning.clone(),
             status_message: "Starting NadaEQ Audio Engine...".to_string(),
         };
 
         let initial_rt = RtAudioState {
             engine_mode: initial_config.engine_mode,
             global_bypass: initial_config.global_bypass,
-            effective_master_autoeq: initial_config.master_autoeq.clone(),
             ..RtAudioState::default()
         };
 
+        let preview_profile_slot = Arc::new(VersionedSlot::new(DeviceProfile::new(
+            "preview", "Preview",
+        )));
+        let preview_autoeq_slot =
+            Arc::new(VersionedSlot::new(initial_config.master_autoeq.clone()));
+        let preview_assets_slot = Arc::new(VersionedSlot::new(PreparedDeviceAssets::default()));
+
         let engine = Arc::new(Self {
             config: Arc::new(RwLock::new(initial_config)),
+            config_rev: AtomicU64::new(1),
             snapshot: Arc::new(RwLock::new(initial_snapshot)),
             telemetry: Arc::new(RwLock::new(TelemetrySnapshot::default())),
             app_meters: Arc::new(RwLock::new(Vec::new())),
             pid_root_map: Arc::new(RwLock::new(HashMap::new())),
             learned_reference: Arc::new(RwLock::new([0.0; nada_core::AUTOEQ_RT_BAND_COUNT])),
+            last_warning: Arc::new(RwLock::new(initial_warning)),
+            matched_autoswitch: Arc::new(RwLock::new(None)),
+            factory_presets: store::factory_presets(),
             visualizer_active,
             rta_active,
             snapshot_seq: AtomicU64::new(1),
             test_signal_enabled,
             global_bypass,
             device_dirty,
+            backoff_reset,
+            asset_dirty,
+            save_dirty,
             reset_dose_flag,
             stop_flag,
+            shutdown_done: AtomicBool::new(false),
             watchdog: Arc::new(Mutex::new(SafeExitWatchdog::new())),
             mic_worker: Arc::new(Mutex::new(Some(MicStudioWorker::spawn(mic_cfg)))),
             shared_sys_vol,
+            preview_profile_slot,
+            preview_autoeq_slot,
+            preview_assets_slot,
+            device_assets_slots: Arc::new(Mutex::new(HashMap::new())),
             rt_state: Arc::new(Mutex::new(initial_rt)),
             discovery_thread: Mutex::new(None),
             rt_pump_thread: Mutex::new(None),
             meter_thread: Mutex::new(None),
             sys_vol_thread: Mutex::new(None),
+            asset_thread: Mutex::new(None),
+            saver_thread: Mutex::new(None),
         });
 
         let eng_disc = Arc::clone(&engine);
@@ -242,11 +307,27 @@ impl AudioEngine {
             .spawn(move || eng_sys_vol.sys_vol_loop())
             .ok();
 
+        let eng_asset = Arc::clone(&engine);
+        *engine.asset_thread.lock() = thread::Builder::new()
+            .name("nada-asset-loader".into())
+            .spawn(move || eng_asset.asset_loader_loop())
+            .ok();
+
+        let eng_saver = Arc::clone(&engine);
+        *engine.saver_thread.lock() = thread::Builder::new()
+            .name("nada-config-saver".into())
+            .spawn(move || eng_saver.config_saver_loop())
+            .ok();
+
         engine
     }
 
     pub fn config(&self) -> GlobalConfig {
         self.config.read().clone()
+    }
+
+    pub fn config_rev(&self) -> u64 {
+        self.config_rev.load(Ordering::Acquire)
     }
 
     pub fn snapshot(&self) -> EngineSnapshot {
@@ -264,6 +345,12 @@ impl AudioEngine {
         } else {
             Some((cur, self.snapshot.read().clone()))
         }
+    }
+
+    pub fn set_warning(&self, warning: Option<String>) {
+        *self.last_warning.write() = warning.clone();
+        self.snapshot.write().last_warning = warning;
+        self.snapshot_seq.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn set_visualizer_active(&self, active: bool) {
@@ -302,6 +389,36 @@ impl AudioEngine {
         if let Some(ref handle) = *self.sys_vol_thread.lock() {
             handle.thread().unpark();
         }
+    }
+
+    fn wake_asset_thread(&self) {
+        self.asset_dirty.store(true, Ordering::Release);
+        if let Some(ref handle) = *self.asset_thread.lock() {
+            handle.thread().unpark();
+        }
+    }
+
+    fn wake_saver_thread(&self) {
+        self.save_dirty.store(true, Ordering::Release);
+        if let Some(ref handle) = *self.saver_thread.lock() {
+            handle.thread().unpark();
+        }
+    }
+
+    fn get_or_create_device_assets_slot(
+        &self,
+        dev_id: &str,
+    ) -> Arc<VersionedSlot<PreparedDeviceAssets>> {
+        let mut map = self.device_assets_slots.lock();
+        map.entry(dev_id.to_string())
+            .or_insert_with(|| Arc::new(VersionedSlot::new(PreparedDeviceAssets::default())))
+            .clone()
+    }
+
+    fn all_presets_for(&self, cfg: &GlobalConfig) -> Vec<EqProfile> {
+        let mut all = self.factory_presets.clone();
+        all.extend(cfg.user_presets.iter().cloned());
+        all
     }
 
     /// Set Master System Volume (`0.0 ..= 1.0`) from UI and mirror to Windows System & physical endpoints.
@@ -356,81 +473,161 @@ impl AudioEngine {
         bin
     }
 
-    /// Mutate global config, persist atomically, and push DSP updates immediately to RT workers.
+    /// Mutate global config, sanitize inputs, bump `config_rev`, publish revision-gated updates
+    /// (preserving active Auto-Switch overlay, `ENG-M1`), and trigger debounced atomic disk save (`ENG-M2`).
     pub fn update_config<F: FnOnce(&mut GlobalConfig)>(&self, f: F) -> GlobalConfig {
         let updated = {
             let mut cfg = self.config.write();
             f(&mut cfg);
+            cfg.sanitize();
             self.global_bypass.store(cfg.global_bypass, Ordering::Relaxed);
             if let Some(ref mic) = *self.mic_worker.lock() {
-                *mic.config.lock() = cfg.mic.clone();
+                mic.config.publish_if_changed(&cfg.mic);
             }
             cfg.clone()
         };
-        // Immediately reflect EQ/FX/Binaural/Bypass updates into RT state without waiting for discovery tick
-        {
+        let new_rev = self.config_rev.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+
+        // Apply effective profiles through the SAME Auto-Switch overlay helper as `discovery_loop` (`ENG-M1`)
+        // and publish into lock-minimal `VersionedSlot`s without blocking RT audio threads (`ENG-H2`).
+        let matched = self.matched_autoswitch.read().clone();
+        let all_presets = self.all_presets_for(&updated);
+
+        let (primary_id, render_slots, app_slots) = {
             let mut rt = self.rt_state.lock();
             rt.engine_mode = updated.engine_mode;
             rt.global_bypass = updated.global_bypass;
-            rt.effective_master_autoeq = updated.master_autoeq.clone();
-            let p_key = rt
-                .primary_device_id
-                .as_deref()
-                .unwrap_or("master_preview");
-            if let Some(prof) = updated.devices.get(p_key) {
-                rt.effective_preview_profile = prof.clone();
-            }
-            for (dev_id, w) in &rt.render_workers {
-                if let Some(prof) = updated.devices.get(dev_id) {
-                    *w.profile.lock() = prof.clone();
-                }
-                *w.master_autoeq.lock() = updated.master_autoeq.clone();
-            }
-            for (exe_key, w) in rt.app_captures.values() {
-                if let Some(rule) = updated.app_rules.get(exe_key) {
-                    *w.target_rule.lock() = rule.clone();
-                }
+            type RenderSlotEntry = (
+                String,
+                Arc<VersionedSlot<DeviceProfile>>,
+                Arc<VersionedSlot<AutoEqRealtimeConfig>>,
+            );
+            let renders: Vec<RenderSlotEntry> = rt
+                .render_workers
+                .iter()
+                .map(|(id, w)| {
+                    (
+                        id.clone(),
+                        Arc::clone(&w.profile),
+                        Arc::clone(&w.master_autoeq),
+                    )
+                })
+                .collect();
+            let apps: Vec<(String, Arc<VersionedSlot<AppRule>>)> = rt
+                .app_captures
+                .values()
+                .map(|(exe_key, w)| (exe_key.clone(), Arc::clone(&w.target_rule)))
+                .collect();
+            (rt.primary_device_id.clone(), renders, apps)
+        };
+
+        let p_key = primary_id.as_deref().unwrap_or("master_preview");
+        if let Some(base_prof) = updated.devices.get(p_key) {
+            let (eff_prof, eff_aeq) = compute_effective_profile(
+                base_prof,
+                &updated.master_autoeq,
+                matched.as_ref(),
+                &all_presets,
+            );
+            self.preview_profile_slot.publish_if_changed(&eff_prof);
+            self.preview_autoeq_slot.publish_if_changed(&eff_aeq);
+        } else {
+            self.preview_autoeq_slot
+                .publish_if_changed(&updated.master_autoeq);
+        }
+
+        for (dev_id, prof_slot, aeq_slot) in render_slots {
+            if let Some(base_prof) = updated.devices.get(&dev_id) {
+                let (eff_prof, eff_aeq) = compute_effective_profile(
+                    base_prof,
+                    &updated.master_autoeq,
+                    matched.as_ref(),
+                    &all_presets,
+                );
+                prof_slot.publish_if_changed(&eff_prof);
+                aeq_slot.publish_if_changed(&eff_aeq);
+            } else {
+                aeq_slot.publish_if_changed(&updated.master_autoeq);
             }
         }
+        for (exe_key, rule_slot) in app_slots {
+            if let Some(rule) = updated.app_rules.get(&exe_key) {
+                rule_slot.publish_if_changed(rule);
+            }
+        }
+
+        {
+            let mut snap = self.snapshot.write();
+            snap.config_rev = new_rev;
+            snap.global_bypass = updated.global_bypass;
+        }
+        self.snapshot_seq.fetch_add(1, Ordering::Relaxed);
         self.device_dirty.store(true, Ordering::Relaxed);
-        let _ = store::save_default_config(&updated);
+        self.wake_asset_thread();
+        self.wake_saver_thread();
         updated
     }
 
+    /// Build a safe 3-role `RoleDefaults` snapshot guaranteed free of virtual sink and virtual mic (`AUX-H5`, `AUX-H6`).
+    fn build_safe_restore_roles(
+        sink_id: &str,
+        vmic_id: Option<&str>,
+        fallback_physical: &str,
+    ) -> RoleDefaults {
+        let current_roles = policy_config::get_current_default_render_roles();
+        let pick = |cand: Option<&str>| -> String {
+            cand.filter(|id| !is_forbidden_output_device(id, Some(sink_id), vmic_id))
+                .map(str::to_string)
+                .unwrap_or_else(|| fallback_physical.to_string())
+        };
+        RoleDefaults {
+            console: pick(current_roles.as_ref().map(|r| r.console.as_str())),
+            multimedia: pick(current_roles.as_ref().map(|r| r.multimedia.as_str())),
+            communications: pick(current_roles.as_ref().map(|r| r.communications.as_str())),
+        }
+    }
+
     /// Switch between `PassiveMonitor` (safe default) and `ActiveVirtualSink` (full system-wide inline DSP).
+    /// Enforces strict transactional invariant: NEVER switches Windows default audio to the virtual sink
+    /// unless the 3-role watchdog journal + helper process armed cleanly (`AUX-H4`, `AUX-H5`, `AUX-H6`).
     pub fn set_engine_mode(
         &self,
         mode: EngineMode,
         virtual_sink_id: Option<String>,
     ) -> Result<GlobalConfig, String> {
+        self.backoff_reset.store(true, Ordering::Relaxed);
         if mode == EngineMode::ActiveVirtualSink {
+            let cfg_snapshot = self.config.read().clone();
             let sink = virtual_sink_id
                 .clone()
-                .or_else(|| self.config.read().virtual_sink_id.clone())
+                .or_else(|| cfg_snapshot.virtual_sink_id.clone())
                 .ok_or_else(|| "Please select a Virtual Sink device first".to_string())?;
+            let vmic_id = cfg_snapshot.mic.output_virtual_mic_id.as_deref();
 
-            // Remember current physical default BEFORE switching to virtual sink
-            let current_default = policy_config::get_current_default_render_id();
             let discovered = enumerate_wasapi_devices(Direction::Render);
-            let cfg_snapshot = self.config.read().clone();
+            let current_default = policy_config::get_current_default_render_id();
             let fallback_physical = current_default
-                .filter(|id| !is_forbidden_output_device(id, Some(&sink), None))
+                .filter(|id| !is_forbidden_output_device(id, Some(&sink), vmic_id))
                 .or_else(|| {
                     resolve_primary_and_mirrors(&discovered, &cfg_snapshot).primary_device_id
                 })
-                .ok_or_else(|| "No active physical output device found for Safe Fallback".to_string())?;
+                .filter(|id| !is_forbidden_output_device(id, Some(&sink), vmic_id))
+                .ok_or_else(|| {
+                    "No active physical output device found for Safe Fallback".to_string()
+                })?;
 
-            // Arm crash watchdog first!
-            self.watchdog.lock().arm(&sink, &fallback_physical)?;
+            let restore_roles = Self::build_safe_restore_roles(&sink, vmic_id, &fallback_physical);
 
-            // Seamlessly copy current physical endpoint volume/mute onto Virtual Sink before switching default
+            // Arm 3-role crash watchdog FIRST — abort activation if arming fails (`AUX-H4`)!
+            self.watchdog.lock().arm(&sink, vmic_id, restore_roles)?;
+
             if let Some((vol, muted)) = copy_endpoint_volume_mta(&fallback_physical, &sink) {
                 self.shared_sys_vol.store_observed(vol, muted);
             }
             self.shared_sys_vol.bump_rebind_epoch();
 
             if let Err(e) = policy_config::set_system_default_endpoint(&sink) {
-                self.watchdog.lock().disarm_and_restore();
+                let _ = self.watchdog.lock().disarm_and_restore();
                 return Err(format!("Failed activating virtual sink: {e}"));
             }
 
@@ -457,8 +654,11 @@ impl AudioEngine {
             self.shared_sys_vol.bump_rebind_epoch();
         }
 
-        // Switching back to PassiveMonitor -> safely disarm watchdog & restore physical default
-        self.watchdog.lock().disarm_and_restore();
+        if let Err(e) = self.watchdog.lock().disarm_and_restore() {
+            self.set_warning(Some(format!(
+                "Could not immediately restore physical default audio ({e}); journal retained for retry"
+            )));
+        }
         let updated = self.update_config(|cfg| {
             cfg.engine_mode = EngineMode::PassiveMonitor;
             if let Some(sink) = virtual_sink_id {
@@ -484,12 +684,13 @@ impl AudioEngine {
 
         self.update_config(|cfg| {
             let sink = cfg.virtual_sink_id.as_deref();
+            let vmic = cfg.mic.output_virtual_mic_id.as_deref();
             let active_ranked: Vec<usize> = cfg
                 .device_priority
                 .iter()
                 .enumerate()
                 .filter(|(_, id)| {
-                    active_ids.contains(id) && !is_forbidden_output_device(id, sink, None)
+                    active_ids.contains(id) && !is_forbidden_output_device(id, sink, vmic)
                 })
                 .map(|(i, _)| i)
                 .collect();
@@ -500,10 +701,17 @@ impl AudioEngine {
         })
     }
 
-    /// Cleanly stop all background threads and guarantee restoring physical default Windows audio.
+    /// Idempotent clean shutdown (`CT-M8`): stops all worker threads, flushes pending config save
+    /// synchronously, and guarantees restoring all 3 physical Windows default audio roles.
     pub fn shutdown_and_restore_default(&self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
+        if self.shutdown_done.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.stop_flag.store(true, Ordering::SeqCst);
         self.wake_sys_vol_thread();
+        self.wake_asset_thread();
+        self.wake_saver_thread();
+
         if let Some(handle) = self.sys_vol_thread.lock().take() {
             let _ = handle.join();
         }
@@ -516,7 +724,19 @@ impl AudioEngine {
         if let Some(handle) = self.discovery_thread.lock().take() {
             let _ = handle.join();
         }
-        // Preserve latest Virtual Sink volume/mute onto primary physical device before restoring default
+        if let Some(handle) = self.asset_thread.lock().take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.saver_thread.lock().take() {
+            let _ = handle.join();
+        }
+
+        // Flush any unsaved debounced config edits synchronously before exit
+        if self.save_dirty.swap(false, Ordering::AcqRel) {
+            let cfg_snap = self.config.read().clone();
+            let _ = store::save_default_config(&cfg_snap);
+        }
+
         {
             let cfg = self.config.read();
             let prim_opt = self.rt_state.lock().primary_device_id.clone();
@@ -526,7 +746,6 @@ impl AudioEngine {
                 let _ = copy_endpoint_volume_mta(sink, phys);
             }
         }
-        // Drop any remaining stream workers outside locks
         {
             let mut rt = self.rt_state.lock();
             rt.passive_capture = None;
@@ -536,13 +755,181 @@ impl AudioEngine {
         if let Some(mut mic) = self.mic_worker.lock().take() {
             mic.stop();
         }
-        self.watchdog.lock().disarm_and_restore();
+        let _ = self.watchdog.lock().disarm_and_restore();
     }
 
-    /// Dedicated Background Discovery Thread (`nada-discovery`):
-    /// Handles ALL slow Windows COM device enumeration, `sysinfo` process tree resolution,
-    /// foreground window auto-switch, OS volume sync, and spawning/stopping stream workers
-    /// COMPLETELY OFF the real-time audio & visualizer pump thread!
+    /// Background debounced atomic configuration persistence thread (`ENG-M2`, `CT-H3`).
+    fn config_saver_loop(self: Arc<Self>) {
+        while !self.stop_flag.load(Ordering::Relaxed) {
+            if !self.save_dirty.load(Ordering::Acquire) {
+                thread::park_timeout(Duration::from_millis(500));
+                continue;
+            }
+            // 250 ms debounce coalesces rapid slider drags into one atomic write
+            thread::sleep(Duration::from_millis(250));
+            if self.stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            if self.save_dirty.swap(false, Ordering::AcqRel) {
+                let cfg = self.config.read().clone();
+                match store::save_default_config(&cfg) {
+                    Ok(()) => {
+                        let clear_save_warn = self
+                            .last_warning
+                            .read()
+                            .as_deref()
+                            .is_some_and(|w| w.starts_with("Failed saving configuration"));
+                        if clear_save_warn {
+                            self.set_warning(None);
+                        }
+                    }
+                    Err(e) => {
+                        log::error!("Config save failed: {e}");
+                        self.set_warning(Some(format!("Failed saving configuration: {e}")));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Background non-RT heavy DSP asset compiler (`ENG-H1`, `DSP-H1`):
+    /// Loads & resamples WAV convolution IRs, custom `.wav`/`.sofa` HRIRs, and synthesizes
+    /// 1025-tap Linear-Phase FIR kernels completely off audio threads, caching results by key.
+    fn asset_loader_loop(self: Arc<Self>) {
+        let conv_compiler = StereoConvolver::new(INTERNAL_SAMPLE_RATE);
+        let mut conv_cache: HashMap<String, Option<Arc<LoadedImpulse>>> = HashMap::new();
+        let mut hrtf_cache: HashMap<String, Option<Arc<LoadedImpulse>>> = HashMap::new();
+        let mut fir_cache: HashMap<String, (EqProfile, Arc<LoadedImpulse>)> = HashMap::new();
+
+        while !self.stop_flag.load(Ordering::Relaxed) {
+            if !self.asset_dirty.swap(false, Ordering::AcqRel) {
+                thread::park_timeout(Duration::from_millis(400));
+                continue;
+            }
+
+            let cfg = self.config.read().clone();
+            let matched = self.matched_autoswitch.read().clone();
+            let all_presets = self.all_presets_for(&cfg);
+            let primary_id = self.rt_state.lock().primary_device_id.clone();
+
+            let mut compile_for_profile = |cache_id: &str, prof: &DeviceProfile| -> PreparedDeviceAssets {
+                // 1. Convolution IR (cached — failed paths cached as `None` so never retried per tick!)
+                let (conv_key, conv_ir) = if prof.convolution.enabled {
+                    let desired = StereoConvolver::desired_key_for(&prof.convolution);
+                    let ir = desired.as_ref().and_then(|key| {
+                        conv_cache
+                            .entry(key.clone())
+                            .or_insert_with(|| {
+                                if let Some(path) = key.strip_prefix("file:") {
+                                    conv_compiler
+                                        .load_wav_file(Path::new(path))
+                                        .ok()
+                                        .map(Arc::new)
+                                } else {
+                                    key.strip_prefix("preset:")
+                                        .map(|p| Arc::new(conv_compiler.build_builtin_preset(p)))
+                                }
+                            })
+                            .clone()
+                    });
+                    (desired, ir)
+                } else {
+                    (None, None)
+                };
+
+                // 2. Custom HRTF / SOFA HRIR
+                let (hrtf_path, hrtf_ir) = if prof.binaural.enabled
+                    && prof.binaural.profile == HrtfProfile::CustomSofa
+                {
+                    let desired = prof
+                        .binaural
+                        .sofa_file_path
+                        .as_ref()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let ir = desired.as_ref().and_then(|p| {
+                        hrtf_cache
+                            .entry(p.clone())
+                            .or_insert_with(|| {
+                                let (ir_l, ir_r, _) = nada_dsp::hrtf::load_hrtf_impulses(
+                                    Path::new(p),
+                                    INTERNAL_SAMPLE_RATE,
+                                )
+                                .ok()?;
+                                conv_compiler
+                                    .compile_impulse_from_stereo("CustomHRTF", &ir_l, &ir_r, true)
+                                    .ok()
+                                    .map(Arc::new)
+                            })
+                            .clone()
+                    });
+                    (desired, ir)
+                } else {
+                    (None, None)
+                };
+
+                // 3. Linear-Phase 1025-tap FIR kernel
+                let active_eq = prof.active_eq();
+                let fir_ir = if active_eq.phase_mode == PhaseMode::LinearPhase {
+                    let cached_match = fir_cache
+                        .get(cache_id)
+                        .filter(|(p, _)| p == active_eq)
+                        .map(|(_, ir)| Arc::clone(ir));
+                    if let Some(ir) = cached_match {
+                        Some(ir)
+                    } else {
+                        let fir = nada_dsp::eq::synthesize_linear_phase_fir(
+                            active_eq,
+                            INTERNAL_SAMPLE_RATE as f32,
+                        );
+                        if let Ok(compiled) = conv_compiler
+                            .compile_impulse_from_stereo("LinearPhaseEQ", &fir, &fir, false)
+                        {
+                            let arc = Arc::new(compiled);
+                            fir_cache.insert(
+                                cache_id.to_string(),
+                                (active_eq.clone(), Arc::clone(&arc)),
+                            );
+                            Some(arc)
+                        } else {
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                PreparedDeviceAssets {
+                    conv_key,
+                    conv_ir,
+                    hrtf_path,
+                    hrtf_ir,
+                    fir_ir,
+                }
+            };
+
+            // Compile for every device profile in config (and update preview slot for primary device)
+            let p_key = primary_id.as_deref().unwrap_or("master_preview");
+            for (dev_id, base_prof) in &cfg.devices {
+                let (eff_prof, _) = compute_effective_profile(
+                    base_prof,
+                    &cfg.master_autoeq,
+                    matched.as_ref(),
+                    &all_presets,
+                );
+                let prepared = compile_for_profile(dev_id, &eff_prof);
+                let slot = self.get_or_create_device_assets_slot(dev_id);
+                slot.publish(prepared.clone());
+                if dev_id == p_key {
+                    self.preview_assets_slot.publish(prepared);
+                }
+            }
+        }
+    }
+
+    /// Background Discovery Thread (`nada-discovery`):
+    /// Handles COM enumeration, `sysinfo`, foreground auto-switch, OS volume sync,
+    /// exponential worker backoff (`ENG-H3`), and spawning/reaping stream workers off RT threads.
     fn discovery_loop(self: Arc<Self>) {
         let _ = wasapi::initialize_mta();
 
@@ -551,19 +938,29 @@ impl AudioEngine {
         let dirty_b = Arc::clone(&self.device_dirty);
         let dirty_c = Arc::clone(&self.device_dirty);
         let dirty_d = Arc::clone(&self.device_dirty);
+        let reset_a = Arc::clone(&self.backoff_reset);
+        let reset_b = Arc::clone(&self.backoff_reset);
+        let reset_c = Arc::clone(&self.backoff_reset);
         let _event_reg = enumerator.as_ref().and_then(|en| {
             let mut cbs = DeviceEventCallbacks::new();
-            cbs.set_device_added_callback(move |_| dirty_a.store(true, Ordering::Relaxed));
-            cbs.set_device_removed_callback(move |_| dirty_b.store(true, Ordering::Relaxed));
-            cbs.set_device_state_callback(move |_, _| dirty_c.store(true, Ordering::Relaxed));
+            cbs.set_device_added_callback(move |_| {
+                dirty_a.store(true, Ordering::Relaxed);
+                reset_a.store(true, Ordering::Relaxed);
+            });
+            cbs.set_device_removed_callback(move |_| {
+                dirty_b.store(true, Ordering::Relaxed);
+                reset_b.store(true, Ordering::Relaxed);
+            });
+            cbs.set_device_state_callback(move |_, _| {
+                dirty_c.store(true, Ordering::Relaxed);
+                reset_c.store(true, Ordering::Relaxed);
+            });
             cbs.set_default_device_callback(move |_, _, _| dirty_d.store(true, Ordering::Relaxed));
             en.register_notification_callback(cbs).ok()
         });
 
         let mut scanner = SessionScanner::new();
         let unmasking_bus = Arc::new(UnmaskingBus::new());
-        let factory_presets = store::factory_presets();
-
         let mut discovered_render: Vec<DiscoveredDevice> = Vec::new();
         let mut discovered_capture: Vec<DiscoveredDevice> = Vec::new();
         let mut last_device_scan = Instant::now() - Duration::from_secs(30);
@@ -572,11 +969,14 @@ impl AudioEngine {
         let mut passive_capture_alive = false;
         let mut last_mode = EngineMode::PassiveMonitor;
         let mut last_foreground_exe: Option<String> = None;
+        let mut worker_backoff: HashMap<String, (u32, Instant)> = HashMap::new();
 
         while !self.stop_flag.load(Ordering::Relaxed) {
             let now = Instant::now();
+            if self.backoff_reset.swap(false, Ordering::Relaxed) {
+                worker_backoff.clear();
+            }
 
-            // 1. Refresh device inventory ONLY on hot-plug callback or 15s fallback (eliminates COM jitter!)
             if self.device_dirty.swap(false, Ordering::Relaxed)
                 || now.duration_since(last_device_scan) >= Duration::from_secs(15)
             {
@@ -593,7 +993,10 @@ impl AudioEngine {
                         cfg.devices
                             .entry("master_preview".to_string())
                             .or_insert_with(|| {
-                                DeviceProfile::new("master_preview", "Studio DSP Bus (Virtual Preview)")
+                                DeviceProfile::new(
+                                    "master_preview",
+                                    "Studio DSP Bus (Virtual Preview)",
+                                )
                             });
                     }
                 }
@@ -602,23 +1005,36 @@ impl AudioEngine {
 
             let cfg_snap = self.config.read().clone();
             let primary_decision = resolve_primary_and_mirrors(&discovered_render, &cfg_snap);
-
-            // 2. Scan active audio apps across ALL render endpoints (safe off-RT thread!)
             let active_procs = scanner.scan_active_processes(None);
             *self.pid_root_map.write() = scanner.build_pid_root_map();
 
-            // 3. Query foreground window `.exe` for non-destructive Game/App Auto-Profile Switching
+            // Query foreground exe AND expire it if the matched game/app closed (`AUX-M8`)
             if let Some(fg) = foreground_watcher::query_foreground_exe(&scanner) {
                 last_foreground_exe = Some(fg);
+            } else if let Some(ref prev_fg) = last_foreground_exe
+                && !scanner.is_exe_running(prev_fg)
+            {
+                last_foreground_exe = None;
             }
+
             let matched_rule = if cfg_snap.foreground_autoswitch_enabled {
-                last_foreground_exe.as_deref().and_then(|fg| {
-                    foreground_watcher::match_autoswitch_rule(fg, &cfg_snap.foreground_rules)
-                })
+                last_foreground_exe
+                    .as_deref()
+                    .and_then(|fg| {
+                        foreground_watcher::match_autoswitch_rule(fg, &cfg_snap.foreground_rules)
+                    })
+                    .cloned()
             } else {
                 None
             };
-            let active_autoswitch_label = matched_rule.map(|r| {
+            {
+                let mut m_guard = self.matched_autoswitch.write();
+                if *m_guard != matched_rule {
+                    *m_guard = matched_rule.clone();
+                    self.wake_asset_thread();
+                }
+            }
+            let active_autoswitch_label = matched_rule.as_ref().map(|r| {
                 let label = if r.display_name.trim().is_empty() {
                     &r.exe_name
                 } else {
@@ -627,10 +1043,8 @@ impl AudioEngine {
                 format!("Auto-Switch: {label}")
             });
 
-            let mut all_presets = factory_presets.clone();
-            all_presets.extend(cfg_snap.user_presets.iter().cloned());
+            let all_presets = self.all_presets_for(&cfg_snap);
 
-            // 4. Sync Windows ISimpleAudioVolume in PassiveMonitor (or restore unity once on ActiveVirtualSink)
             if cfg_snap.engine_mode == EngineMode::PassiveMonitor {
                 scanner.sync_os_session_volumes(&cfg_snap.app_rules, false);
             } else if last_mode == EngineMode::PassiveMonitor {
@@ -638,14 +1052,12 @@ impl AudioEngine {
             }
             last_mode = cfg_snap.engine_mode;
 
-            // 5. Build LiveAppSession list & pre-resolve per-app output routes
             let any_solo = cfg_snap.app_rules.values().any(|r| r.solo);
             let mut live_apps = Vec::with_capacity(active_procs.len());
             let mut active_pids = HashSet::new();
             let mut new_app_routing: HashMap<u32, (bool, Vec<String>)> = HashMap::new();
             let mut needed_app_spawns: Vec<(u32, String, AppRule, bool)> = Vec::new();
 
-            // Read latest 60Hz meters snapshot to enrich EngineSnapshot peaks
             let latest_meters: HashMap<u32, f32> = self
                 .app_meters
                 .read()
@@ -659,7 +1071,9 @@ impl AudioEngine {
                     .app_rules
                     .get(&key)
                     .cloned()
-                    .unwrap_or_else(|| AppRule::new(proc.exe_name.clone(), proc.display_name.clone()));
+                    .unwrap_or_else(|| {
+                        AppRule::new(proc.exe_name.clone(), proc.display_name.clone())
+                    });
 
                 let resolved = resolve_app_output(
                     &rule.output_target,
@@ -707,7 +1121,6 @@ impl AudioEngine {
                 });
             }
 
-            // 6. Compute effective preview profile (with non-destructive Auto-Switch overlay if matched)
             let preview_key = primary_decision
                 .primary_device_id
                 .as_deref()
@@ -717,24 +1130,32 @@ impl AudioEngine {
                 .get(preview_key)
                 .cloned()
                 .unwrap_or_else(|| DeviceProfile::new(preview_key, "Studio DSP Bus"));
-            let (eff_preview_prof, eff_preview_autoeq) = if let Some(rule) = matched_rule {
-                foreground_watcher::apply_autoswitch_overlay(
-                    &base_preview,
-                    &cfg_snap.master_autoeq,
-                    rule,
-                    &all_presets,
-                )
-            } else {
-                (base_preview, cfg_snap.master_autoeq.clone())
-            };
+            let (eff_preview_prof, eff_preview_autoeq) = compute_effective_profile(
+                &base_preview,
+                &cfg_snap.master_autoeq,
+                matched_rule.as_ref(),
+                &all_presets,
+            );
+            self.preview_profile_slot
+                .publish_if_changed(&eff_preview_prof);
+            self.preview_autoeq_slot
+                .publish_if_changed(&eff_preview_autoeq);
 
-            // 7. Reconcile Passive vs Active workers — ALWAYS spawn/drop heavy OS worker threads OUTSIDE rt_state lock!
             let mut drop_captures: Vec<CaptureStreamWorker> = Vec::new();
             let mut drop_renders: Vec<OutputRenderWorker> = Vec::new();
 
+            let can_retry = |backoff_map: &HashMap<String, (u32, Instant)>, bk: &str| -> bool {
+                backoff_map.get(bk).is_none_or(|&(_, next_at)| now >= next_at)
+            };
+            let record_fail = |backoff_map: &mut HashMap<String, (u32, Instant)>, bk: String| {
+                let entry = backoff_map.entry(bk).or_insert((0, now));
+                entry.0 = entry.0.saturating_add(1);
+                let delay_ms = 500u64.saturating_mul(1u64 << entry.0.min(6)).min(32_000);
+                entry.1 = now + Duration::from_millis(delay_ms);
+            };
+
             match cfg_snap.engine_mode {
                 EngineMode::PassiveMonitor => {
-                    // Auto-switch Windows Default Playback according to Priority List on hot-plug!
                     if let Some(ref target_id) = primary_decision.primary_device_id {
                         let cur_default = discovered_render
                             .iter()
@@ -750,34 +1171,44 @@ impl AudioEngine {
                     }
 
                     let desired_cap = primary_decision.primary_device_id.clone();
+                    let passive_bk = format!(
+                        "passive:{}",
+                        desired_cap.as_deref().unwrap_or("default")
+                    );
                     let passive_failed = self
                         .rt_state
                         .lock()
                         .passive_capture
                         .as_ref()
                         .is_some_and(|c| c.is_failed());
-                    let new_passive =
-                        if passive_capture_dev != desired_cap || !passive_capture_alive || passive_failed {
-                            passive_capture_dev = desired_cap.clone();
-                            passive_capture_alive = true;
-                            Some(CaptureStreamWorker::spawn_endpoint_loopback(desired_cap))
-                        } else {
-                            None
-                        };
+                    if passive_failed {
+                        record_fail(&mut worker_backoff, passive_bk.clone());
+                    }
+                    let new_passive = if (passive_capture_dev != desired_cap
+                        || !passive_capture_alive
+                        || passive_failed)
+                        && can_retry(&worker_backoff, &passive_bk)
+                    {
+                        passive_capture_dev = desired_cap.clone();
+                        passive_capture_alive = true;
+                        Some(CaptureStreamWorker::spawn_endpoint_loopback(desired_cap))
+                    } else {
+                        None
+                    };
 
-                    // Tiny (<10 us) lock swap into rt_state
                     {
                         let mut rt = self.rt_state.lock();
                         rt.engine_mode = EngineMode::PassiveMonitor;
                         rt.global_bypass = cfg_snap.global_bypass;
                         rt.primary_device_id = primary_decision.primary_device_id.clone();
                         rt.mirror_device_ids = primary_decision.mirror_device_ids.clone();
-                        rt.effective_preview_profile = eff_preview_prof;
-                        rt.effective_master_autoeq = eff_preview_autoeq;
                         rt.app_routing = new_app_routing;
                         if let Some(cap) = new_passive
                             && let Some(old) = rt.passive_capture.replace(cap)
                         {
+                            drop_captures.push(old);
+                        } else if passive_failed && let Some(old) = rt.passive_capture.take() {
+                            passive_capture_alive = false;
                             drop_captures.push(old);
                         }
                         for (_, (_, w)) in rt.app_captures.drain() {
@@ -793,39 +1224,64 @@ impl AudioEngine {
                     passive_capture_alive = false;
                     last_applied_passive_default = None;
 
-                    // Enforce Watchdog & Windows Default Playback = Virtual Sink on startup and
-                    // whenever Bluetooth/USB hot-plug steals the system default endpoint!
+                    // Strict Watchdog Invariant (`AUX-H4`): NEVER switch default audio to sink unless watchdog armed!
                     if let Some(ref sink_id) = cfg_snap.virtual_sink_id {
+                        let vmic_id = cfg_snap.mic.output_virtual_mic_id.as_deref();
                         let sink_is_active = discovered_render
                             .iter()
                             .any(|d| d.is_active && d.device_id == *sink_id);
                         if sink_is_active {
-                            if !self.watchdog.lock().is_armed()
-                                && let Some(ref phys_id) = primary_decision.primary_device_id
-                            {
-                                let _ = self.watchdog.lock().arm(sink_id, phys_id);
-                            }
-                            let cur_default = discovered_render
-                                .iter()
-                                .find(|d| d.is_system_default)
-                                .map(|d| d.device_id.as_str());
-                            if cur_default != Some(sink_id.as_str()) {
-                                // Inherit current physical volume/mute onto Virtual Sink before switching default
-                                let src_phys = cur_default
-                                    .filter(|id| !is_forbidden_output_device(id, Some(sink_id), None))
-                                    .or(primary_decision.primary_device_id.as_deref());
-                                if let Some(phys_id) = src_phys
-                                    && let Some((vol, muted)) =
-                                        copy_endpoint_volume_current_thread(phys_id, sink_id)
-                                {
-                                    self.shared_sys_vol.store_observed(vol, muted);
+                            let mut armed_ok = self.watchdog.lock().is_armed();
+                            if !armed_ok {
+                                if let Some(ref phys_id) = primary_decision.primary_device_id {
+                                    let roles =
+                                        Self::build_safe_restore_roles(sink_id, vmic_id, phys_id);
+                                    match self.watchdog.lock().arm(sink_id, vmic_id, roles) {
+                                        Ok(()) => armed_ok = true,
+                                        Err(e) => {
+                                            log::error!(
+                                                "Watchdog arm failed in discovery; reverting to PassiveMonitor: {e}"
+                                            );
+                                            self.set_warning(Some(format!(
+                                                "Safety Watchdog could not arm ({e}); stayed in safe Monitor mode"
+                                            )));
+                                            let _ = self.set_engine_mode(
+                                                EngineMode::PassiveMonitor,
+                                                None,
+                                            );
+                                        }
+                                    }
+                                } else {
+                                    self.set_warning(Some(
+                                        "No active physical playback device for Watchdog fallback; staying safe in Monitor mode"
+                                            .into(),
+                                    ));
                                 }
-                                self.shared_sys_vol.bump_rebind_epoch();
+                            }
 
-                                if policy_config::set_system_default_endpoint(sink_id).is_ok() {
-                                    self.device_dirty.store(true, Ordering::Relaxed);
-                                    // Give playing apps (~100ms) to migrate streams to Virtual Sink before tapping
-                                    thread::sleep(Duration::from_millis(100));
+                            if armed_ok {
+                                let cur_default = discovered_render
+                                    .iter()
+                                    .find(|d| d.is_system_default)
+                                    .map(|d| d.device_id.as_str());
+                                if cur_default != Some(sink_id.as_str()) {
+                                    let src_phys = cur_default
+                                        .filter(|id| {
+                                            !is_forbidden_output_device(id, Some(sink_id), vmic_id)
+                                        })
+                                        .or(primary_decision.primary_device_id.as_deref());
+                                    if let Some(phys_id) = src_phys
+                                        && let Some((vol, muted)) =
+                                            copy_endpoint_volume_current_thread(phys_id, sink_id)
+                                    {
+                                        self.shared_sys_vol.store_observed(vol, muted);
+                                    }
+                                    self.shared_sys_vol.bump_rebind_epoch();
+
+                                    if policy_config::set_system_default_endpoint(sink_id).is_ok() {
+                                        self.device_dirty.store(true, Ordering::Relaxed);
+                                        thread::sleep(Duration::from_millis(100));
+                                    }
                                 }
                             }
                         }
@@ -844,7 +1300,6 @@ impl AudioEngine {
                         }
                     }
 
-                    // Inspect existing keys under tiny lock, then spawn missing/failed workers OUTSIDE lock!
                     let (existing_apps, existing_renders) = {
                         let rt = self.rt_state.lock();
                         let apps: HashMap<u32, bool> = rt
@@ -865,13 +1320,30 @@ impl AudioEngine {
                         (apps, renders)
                     };
 
+                    // Record exponential backoff for any newly failed workers (`ENG-H3`)
+                    let mut failed_pids: Vec<u32> = Vec::new();
+                    for (&pid, &failed) in &existing_apps {
+                        if failed {
+                            failed_pids.push(pid);
+                            record_fail(&mut worker_backoff, format!("pid:{pid}"));
+                        }
+                    }
+                    let mut failed_render_ids: Vec<String> = Vec::new();
+                    for (id, &(failed, _, _)) in &existing_renders {
+                        if failed {
+                            failed_render_ids.push(id.clone());
+                            record_fail(&mut worker_backoff, format!("render:{id}"));
+                        }
+                    }
+
                     let mut newly_spawned_apps = Vec::new();
                     for (pid, key, rule, is_playing) in &needed_app_spawns {
+                        let bk = format!("pid:{pid}");
                         let needs_spawn = match existing_apps.get(pid) {
                             None => *is_playing,
                             Some(&failed) => failed,
                         };
-                        if needs_spawn {
+                        if needs_spawn && can_retry(&worker_backoff, &bk) {
                             newly_spawned_apps.push((
                                 *pid,
                                 key.clone(),
@@ -900,43 +1372,41 @@ impl AudioEngine {
                             .get(out_id)
                             .cloned()
                             .unwrap_or_else(|| DeviceProfile::new(out_id.clone(), "Output"));
-                        let (eff_prof, eff_autoeq) = if let Some(rule) = matched_rule {
-                            foreground_watcher::apply_autoswitch_overlay(
-                                &base_prof,
-                                &cfg_snap.master_autoeq,
-                                rule,
-                                &all_presets,
-                            )
-                        } else {
-                            (base_prof, cfg_snap.master_autoeq.clone())
-                        };
+                        let (eff_prof, eff_autoeq) = compute_effective_profile(
+                            &base_prof,
+                            &cfg_snap.master_autoeq,
+                            matched_rule.as_ref(),
+                            &all_presets,
+                        );
 
-                        let needs_spawn = match existing_renders.get(out_id) {
-                            None => true,
+                        let bk = format!("render:{out_id}");
+                        let (needs_spawn, config_changed) = match existing_renders.get(out_id) {
+                            None => (true, false),
                             Some(&(failed, req_excl, q)) => {
-                                failed
-                                    || req_excl != eff_prof.exclusive_mode
-                                    || q != cfg_snap.resampler_quality
+                                let changed = req_excl != eff_prof.exclusive_mode
+                                    || q != cfg_snap.resampler_quality;
+                                (failed || changed, changed)
                             }
                         };
-                        if needs_spawn {
+                        if needs_spawn && (config_changed || can_retry(&worker_backoff, &bk)) {
+                            let assets_slot = self.get_or_create_device_assets_slot(out_id);
                             newly_spawned_renders.push((
                                 out_id.clone(),
                                 OutputRenderWorker::spawn(
                                     out_id.clone(),
                                     eff_prof,
                                     Arc::clone(&self.global_bypass),
-                                    Arc::new(Mutex::new(eff_autoeq)),
+                                    Arc::new(VersionedSlot::new(eff_autoeq)),
+                                    assets_slot,
                                     cfg_snap.resampler_quality,
                                     Arc::clone(&self.shared_sys_vol),
                                 ),
                             ));
-                        } else {
+                        } else if existing_renders.contains_key(out_id) {
                             render_updates.insert(out_id.clone(), (eff_prof, eff_autoeq));
                         }
                     }
 
-                    // Tiny lock commit into rt_state
                     let spawned_any_render = !newly_spawned_renders.is_empty();
                     {
                         let mut rt = self.rt_state.lock();
@@ -944,30 +1414,27 @@ impl AudioEngine {
                         rt.global_bypass = cfg_snap.global_bypass;
                         rt.primary_device_id = primary_decision.primary_device_id.clone();
                         rt.mirror_device_ids = primary_decision.mirror_device_ids.clone();
-                        rt.effective_preview_profile = eff_preview_prof;
-                        rt.effective_master_autoeq = eff_preview_autoeq;
                         rt.app_routing = new_app_routing;
 
                         if let Some(old_passive) = rt.passive_capture.take() {
                             drop_captures.push(old_passive);
                         }
 
-                        // Remove exited app captures
+                        // Remove exited OR failed app captures (so failed PIDs wait in backoff instead of respawning immediately)
                         let stale_pids: Vec<u32> = rt
                             .app_captures
                             .keys()
                             .copied()
-                            .filter(|p| !active_pids.contains(p))
+                            .filter(|p| !active_pids.contains(p) || failed_pids.contains(p))
                             .collect();
                         for sp in stale_pids {
                             if let Some((_, w)) = rt.app_captures.remove(&sp) {
                                 drop_captures.push(w);
                             }
                         }
-                        // Update existing rules & insert newly spawned captures
                         for (pid, _, rule, _) in needed_app_spawns {
                             if let Some((_, w)) = rt.app_captures.get(&pid) {
-                                *w.target_rule.lock() = rule;
+                                w.target_rule.publish_if_changed(&rule);
                             }
                         }
                         for (pid, key, w) in newly_spawned_apps {
@@ -976,12 +1443,12 @@ impl AudioEngine {
                             }
                         }
 
-                        // Remove unused/restarted render workers
                         let stale_renders: Vec<String> = rt
                             .render_workers
                             .keys()
                             .filter(|id| {
                                 !needed_outputs.contains(*id)
+                                    || failed_render_ids.contains(*id)
                                     || newly_spawned_renders.iter().any(|(nid, _)| nid == *id)
                             })
                             .cloned()
@@ -993,8 +1460,8 @@ impl AudioEngine {
                         }
                         for (id, (prof, aeq)) in render_updates {
                             if let Some(w) = rt.render_workers.get(&id) {
-                                *w.profile.lock() = prof;
-                                *w.master_autoeq.lock() = aeq;
+                                w.profile.publish_if_changed(&prof);
+                                w.master_autoeq.publish_if_changed(&aeq);
                             }
                         }
                         for (id, w) in newly_spawned_renders {
@@ -1005,15 +1472,21 @@ impl AudioEngine {
                     }
                     if spawned_any_render {
                         self.wake_sys_vol_thread();
+                        self.wake_asset_thread();
                     }
                 }
             }
 
-            // Drop replaced/stopped workers COMPLETELY OUTSIDE rt_state lock!
-            drop(drop_captures);
-            drop(drop_renders);
+            // Reap/join stopped workers on a background reaper thread so discovery never stalls (`ENG-H3`)
+            if !drop_captures.is_empty() || !drop_renders.is_empty() {
+                let _ = thread::Builder::new()
+                    .name("nada-worker-reaper".into())
+                    .spawn(move || {
+                        drop(drop_captures);
+                        drop(drop_renders);
+                    });
+            }
 
-            // 8. Publish updated EngineSnapshot
             let exclusive_map: HashMap<String, bool> = {
                 let rt = self.rt_state.lock();
                 rt.render_workers
@@ -1097,6 +1570,8 @@ impl AudioEngine {
                 active_autoswitch_rule: active_autoswitch_label,
                 system_volume: self.shared_sys_vol.volume(),
                 system_muted: self.shared_sys_vol.is_muted(),
+                config_rev: self.config_rev(),
+                last_warning: self.last_warning.read().clone(),
                 status_message,
             };
             let changed = {
@@ -1108,9 +1583,9 @@ impl AudioEngine {
                 self.snapshot_seq.fetch_add(1, Ordering::Relaxed);
             }
 
-            // Sleep 200ms in short 50ms chunks so newly playing apps, hot-plug & shutdown wake up fast
             for _ in 0..4 {
-                if self.stop_flag.load(Ordering::Relaxed) || self.device_dirty.load(Ordering::Relaxed)
+                if self.stop_flag.load(Ordering::Relaxed)
+                    || self.device_dirty.load(Ordering::Relaxed)
                 {
                     break;
                 }
@@ -1119,11 +1594,11 @@ impl AudioEngine {
         }
     }
 
-    /// Dedicated Real-Time Audio & Visualizer Pump (`nada-rt-pump`):
-    /// Runs on a rock-steady 3.0ms Windows High-Resolution Waitable Timer with ZERO COM or
-    /// `sysinfo` blocking calls, draining 100% of available ring samples (<4ms latency, zero drops)
-    /// and publishing sequence-tracked 83 Hz visualizer telemetry.
+    /// Dedicated Real-Time Audio & Visualizer Pump (`nada-rt-pump`, MMCSS `"Pro Audio"`):
+    /// Runs on a rock-steady 3.0 ms High-Resolution Waitable Timer with revision-gated updates
+    /// (ZERO per-tick cloning, ZERO file I/O, ZERO HashMap cloning, ZERO telemetry heap reallocs!).
     fn rt_pump_loop(self: Arc<Self>) {
+        let _mmcss = RtAudioThreadGuard::enter_pro_audio();
         let timer = HighResTimer::new();
         let mut analyzer = RealtimeAnalyzer::new(
             INTERNAL_SAMPLE_RATE as f32,
@@ -1135,13 +1610,20 @@ impl AudioEngine {
             DeviceProfile::new("preview", "Preview"),
         );
 
-        // Generous 4096-frame (85ms) pre-allocated scratch buffers so bursty Bluetooth A2DP packets
-        // are drained in full every 3ms tick with ZERO ring backlog and ZERO heap allocations!
         const MAX_DRAIN_FRAMES: usize = 4096;
         let mut pre_buf = vec![0.0f32; MAX_DRAIN_FRAMES * 2];
         let mut post_buf = vec![0.0f32; MAX_DRAIN_FRAMES * 2];
         let mut device_mix_buffers: HashMap<String, Vec<f32>> = HashMap::new();
+        let mut active_output_devs: HashSet<String> = HashSet::new();
+        let mut app_mix_states: HashMap<u32, AppMixStreamState> = HashMap::new();
+        let mut active_meter_vec: AppMeterList = Vec::with_capacity(32);
+        let mut mix_frame_accum: f64 = 0.0;
         let mut synth_sample_clock: u64 = 0;
+
+        let mut preview_prof_rev = 0u64;
+        let mut preview_aeq_rev = 0u64;
+        let mut preview_assets_rev = 0u64;
+        let mut learning_reference = false;
 
         let mut last_tick = Instant::now();
         let mut last_audio_rx = Instant::now();
@@ -1150,7 +1632,11 @@ impl AudioEngine {
 
         while !self.stop_flag.load(Ordering::Relaxed) {
             let now = Instant::now();
-            let dt_sec = now.duration_since(last_tick).as_secs_f32().clamp(0.001, 0.05);
+            let dt_sec_f64 = now
+                .duration_since(last_tick)
+                .as_secs_f64()
+                .clamp(0.0005, 0.045);
+            let dt_sec = dt_sec_f64 as f32;
             last_tick = now;
 
             if now.duration_since(last_hearing_sync) >= Duration::from_millis(500) {
@@ -1162,11 +1648,35 @@ impl AudioEngine {
                 analyzer.reset_hearing_dose();
             }
 
+            // Revision-gated zero-clone preview DSP updates (`ENG-H1`)
+            if let Some(prof) = self.preview_profile_slot.get_if_newer(&mut preview_prof_rev) {
+                passive_preview_dsp.update_profile_rt(&prof);
+            }
+            if let Some(assets) = self
+                .preview_assets_slot
+                .get_if_newer(&mut preview_assets_rev)
+            {
+                passive_preview_dsp.install_prepared_assets(
+                    assets.conv_key.clone(),
+                    assets.conv_ir.clone(),
+                    assets.hrtf_path.clone(),
+                    assets.hrtf_ir.clone(),
+                    assets.fir_ir.as_ref(),
+                );
+            }
+            if let Some(aeq) = self.preview_autoeq_slot.get_if_newer(&mut preview_aeq_rev) {
+                learning_reference = aeq.learning_reference;
+                passive_preview_dsp.update_master_autoeq((*aeq).clone());
+            }
+            let bypass = self.global_bypass.load(Ordering::Relaxed);
+            passive_preview_dsp.set_global_bypass(bypass);
+
             let mut pushed_audio = false;
             let (sys_vol, sys_muted) = (
                 self.shared_sys_vol.volume(),
                 self.shared_sys_vol.is_muted(),
             );
+            passive_preview_dsp.update_system_volume(sys_vol, sys_muted, true);
 
             if self.test_signal_enabled.load(Ordering::Relaxed) {
                 let synth_frames = ((dt_sec * INTERNAL_SAMPLE_RATE as f32).round() as usize)
@@ -1179,9 +1689,8 @@ impl AudioEngine {
                 );
                 post_buf[..sample_count].copy_from_slice(&pre_buf[..sample_count]);
 
-                let (prof, aeq, bypass) = {
+                {
                     let mut rt = self.rt_state.lock();
-                    // In ActiveVirtualSink mode, also play the Test Signal audibly through hardware outputs!
                     if rt.engine_mode == EngineMode::ActiveVirtualSink {
                         for worker in rt.render_workers.values_mut() {
                             for &s in &pre_buf[..sample_count] {
@@ -1189,16 +1698,8 @@ impl AudioEngine {
                             }
                         }
                     }
-                    (
-                        rt.effective_preview_profile.clone(),
-                        rt.effective_master_autoeq.clone(),
-                        rt.global_bypass,
-                    )
-                };
-                passive_preview_dsp.update_profile(prof);
-                passive_preview_dsp.set_global_bypass(bypass);
-                passive_preview_dsp.update_system_volume(sys_vol, sys_muted, true);
-                passive_preview_dsp.update_master_autoeq(aeq.clone());
+                }
+
                 passive_preview_dsp.process_interleaved_stereo(&mut post_buf[..sample_count]);
                 analyzer.ingest_stereo_samples(
                     &pre_buf[..sample_count],
@@ -1209,7 +1710,7 @@ impl AudioEngine {
                     passive_preview_dsp.live_autoeq_gains_db(),
                     passive_preview_dsp.is_silence_frozen(),
                 );
-                if aeq.learning_reference {
+                if learning_reference {
                     *self.learned_reference.write() = passive_preview_dsp.learned_reference_db();
                 }
                 pushed_audio = true;
@@ -1218,6 +1719,8 @@ impl AudioEngine {
                 let mut rt = self.rt_state.lock();
                 match rt.engine_mode {
                     EngineMode::PassiveMonitor => {
+                        mix_frame_accum = 0.0;
+                        app_mix_states.clear();
                         let mut total_avail = 0usize;
                         if let Some(ref mut cap) = rt.passive_capture {
                             let avail = (cap.consumer.slots() & !1).min(pre_buf.len());
@@ -1230,16 +1733,9 @@ impl AudioEngine {
                                 total_avail = avail;
                             }
                         }
-                        let prof = rt.effective_preview_profile.clone();
-                        let aeq = rt.effective_master_autoeq.clone();
-                        let bypass = rt.global_bypass;
                         drop(rt);
 
                         if total_avail > 0 {
-                            passive_preview_dsp.update_profile(prof);
-                            passive_preview_dsp.set_global_bypass(bypass);
-                            passive_preview_dsp.update_system_volume(sys_vol, sys_muted, true);
-                            passive_preview_dsp.update_master_autoeq(aeq.clone());
                             passive_preview_dsp
                                 .process_interleaved_stereo(&mut post_buf[..total_avail]);
                             analyzer.ingest_stereo_samples(
@@ -1251,14 +1747,13 @@ impl AudioEngine {
                                 passive_preview_dsp.live_autoeq_gains_db(),
                                 passive_preview_dsp.is_silence_frozen(),
                             );
-                            if aeq.learning_reference {
+                            if learning_reference {
                                 *self.learned_reference.write() =
                                     passive_preview_dsp.learned_reference_db();
                             }
                             pushed_audio = true;
                             last_audio_rx = now;
                         } else if now.duration_since(last_audio_rx) >= Duration::from_millis(24) {
-                            // Keep RGB waveform gliding cleanly through silent gaps when Windows stops loopback packets
                             let sil_frames = ((dt_sec * INTERNAL_SAMPLE_RATE as f32).round()
                                 as usize)
                                 .clamp(64, 1024);
@@ -1270,77 +1765,79 @@ impl AudioEngine {
                         }
                     }
                     EngineMode::ActiveVirtualSink => {
-                        let mut max_avail = 0usize;
-                        for (_, worker) in rt.app_captures.values() {
-                            let avail = (worker.consumer.slots() & !1).min(pre_buf.len());
-                            if avail > max_avail {
-                                max_avail = avail;
-                            }
-                        }
+                        mix_frame_accum += dt_sec_f64 * (INTERNAL_SAMPLE_RATE as f64);
+                        let mix_frames = (mix_frame_accum.floor() as usize).min(MAX_DRAIN_FRAMES);
+                        mix_frame_accum -= mix_frames as f64;
+                        let mix_samples = mix_frames * 2;
 
-                        if max_avail > 0 {
-                            pre_buf[..max_avail].fill(0.0);
-                            post_buf[..max_avail].fill(0.0);
+                        // Struct split-borrow eliminates `rt.app_routing.clone()` on every 3ms tick (`ENG-H2`)!
+                        let RtAudioState {
+                            app_captures,
+                            app_routing,
+                            render_workers,
+                            primary_device_id,
+                            ..
+                        } = &mut *rt;
+
+                        app_mix_states.retain(|pid, _| app_captures.contains_key(pid));
+                        active_meter_vec.clear();
+                        let mut mixed_any = false;
+                        active_output_devs.clear();
+
+                        if mix_frames > 0 && !app_captures.is_empty() {
+                            pre_buf[..mix_samples].fill(0.0);
+                            post_buf[..mix_samples].fill(0.0);
                             for buf in device_mix_buffers.values_mut() {
-                                if buf.len() < max_avail {
-                                    buf.resize(max_avail, 0.0);
+                                if buf.len() < mix_samples {
+                                    buf.resize(mix_samples, 0.0);
                                 }
-                                buf[..max_avail].fill(0.0);
+                                buf[..mix_samples].fill(0.0);
                             }
 
-                            let mut mixed_any = false;
-                            let mut active_meter_vec = Vec::with_capacity(rt.app_captures.len());
-
-                            // Snapshot routing table ref before borrowing app_captures mutably
-                            let routing_clone = rt.app_routing.clone();
-                            for (&pid, (_, worker)) in rt.app_captures.iter_mut() {
-                                let p_peak = f32::from_bits(worker.peak_bits.load(Ordering::Relaxed));
-                                let p_duck = f32::from_bits(worker.duck_bits.load(Ordering::Relaxed));
+                            for (&pid, (_, worker)) in app_captures.iter_mut() {
+                                let p_peak =
+                                    f32::from_bits(worker.peak_bits.load(Ordering::Relaxed));
+                                let p_duck =
+                                    f32::from_bits(worker.duck_bits.load(Ordering::Relaxed));
                                 active_meter_vec.push((pid, p_peak, p_peak, p_duck));
 
-                                let avail = (worker.consumer.slots() & !1).min(max_avail);
-                                if avail == 0 {
-                                    continue;
-                                }
-                                let (muted_by_solo, targets) = routing_clone
+                                let (muted_by_solo, targets) = app_routing
                                     .get(&pid)
                                     .map(|(m, t)| (*m, t.as_slice()))
                                     .unwrap_or((false, &[]));
-
-                                for i in 0..avail {
-                                    let s = worker.consumer.pop().unwrap_or(0.0);
-                                    if muted_by_solo {
-                                        continue;
-                                    }
+                                let st = app_mix_states.entry(pid).or_default();
+                                if drain_app_into_mix(
+                                    st,
+                                    &mut worker.consumer,
+                                    mix_frames,
+                                    muted_by_solo,
+                                    &mut pre_buf[..mix_samples],
+                                    &mut post_buf[..mix_samples],
+                                    targets,
+                                    &mut device_mix_buffers,
+                                    &mut active_output_devs,
+                                ) {
                                     mixed_any = true;
-                                    pre_buf[i] += s;
-                                    post_buf[i] += s;
-                                    for t in targets {
-                                        let entry = device_mix_buffers
-                                            .entry(t.clone())
-                                            .or_insert_with(|| vec![0.0; MAX_DRAIN_FRAMES * 2]);
-                                        if entry.len() < max_avail {
-                                            entry.resize(max_avail, 0.0);
+                                }
+                            }
+
+                            if mixed_any {
+                                for (dev_id, worker) in render_workers.iter_mut() {
+                                    if active_output_devs.contains(dev_id.as_str())
+                                        && let Some(mix) = device_mix_buffers.get(dev_id.as_str())
+                                    {
+                                        for &s in &mix[..mix_samples] {
+                                            let _ = worker.producer.push(s);
                                         }
-                                        entry[i] += s;
                                     }
                                 }
                             }
+                        }
 
-                            // Push mixed audio to each active physical render worker
-                            for (dev_id, worker) in rt.render_workers.iter_mut() {
-                                if let Some(mix) = device_mix_buffers.get(dev_id) {
-                                    for &s in &mix[..max_avail] {
-                                        let _ = worker.producer.push(s);
-                                    }
-                                }
-                            }
-
-                            // Read live telemetry from primary render worker
-                            let primary_telemetry = rt
-                                .primary_device_id
+                        let primary_telemetry = if mixed_any {
+                            primary_device_id
                                 .as_ref()
-                                .and_then(|pid| rt.render_workers.get(pid))
+                                .and_then(|pid| render_workers.get(pid))
                                 .map(|w| {
                                     (
                                         f32::from_bits(w.live_lufs_bits.load(Ordering::Relaxed)),
@@ -1348,66 +1845,57 @@ impl AudioEngine {
                                         w.live_freeze.load(Ordering::Relaxed),
                                         *w.learned_ref_db.lock(),
                                     )
-                                });
-                            let learning = rt.effective_master_autoeq.learning_reference;
-                            let prof = rt.effective_preview_profile.clone();
-                            let aeq = rt.effective_master_autoeq.clone();
-                            let bypass = rt.global_bypass;
-                            drop(rt);
-
-                            *self.app_meters.write() = active_meter_vec;
-
-                            if mixed_any {
-                                // Run Master DSP preview on `post_buf` so Post RTA, Scope, and RGB Waveform
-                                // visibly reflect Master EQ, ViPER FX, and Spatial 7.1 in real time!
-                                passive_preview_dsp.update_profile(prof);
-                                passive_preview_dsp.set_global_bypass(bypass);
-                                passive_preview_dsp.update_system_volume(sys_vol, sys_muted, true);
-                                passive_preview_dsp.update_master_autoeq(aeq);
-                                passive_preview_dsp
-                                    .process_interleaved_stereo(&mut post_buf[..max_avail]);
-                                analyzer.ingest_stereo_samples(
-                                    &pre_buf[..max_avail],
-                                    &post_buf[..max_avail],
-                                );
-                                if let Some((lufs, gains, freeze, learned)) = primary_telemetry {
-                                    analyzer.set_short_term_lufs(lufs);
-                                    analyzer.set_autoeq_gains(gains, freeze);
-                                    if learning {
-                                        *self.learned_reference.write() = learned;
-                                    }
-                                }
-                                pushed_audio = true;
-                                last_audio_rx = now;
-                            }
+                                })
                         } else {
-                            drop(rt);
-                            if now.duration_since(last_audio_rx) >= Duration::from_millis(24) {
-                                let sil_frames = ((dt_sec * INTERNAL_SAMPLE_RATE as f32).round()
-                                    as usize)
-                                    .clamp(64, 1024);
-                                let sc = sil_frames * 2;
-                                pre_buf[..sc].fill(0.0);
-                                post_buf[..sc].fill(0.0);
-                                analyzer.ingest_stereo_samples(&pre_buf[..sc], &post_buf[..sc]);
-                                pushed_audio = true;
+                            None
+                        };
+                        drop(rt);
+
+                        {
+                            let mut dst = self.app_meters.write();
+                            dst.clear();
+                            dst.extend_from_slice(&active_meter_vec);
+                        }
+
+                        if mixed_any {
+                            passive_preview_dsp
+                                .process_interleaved_stereo(&mut post_buf[..mix_samples]);
+                            analyzer.ingest_stereo_samples(
+                                &pre_buf[..mix_samples],
+                                &post_buf[..mix_samples],
+                            );
+                            if let Some((lufs, gains, freeze, learned)) = primary_telemetry {
+                                analyzer.set_short_term_lufs(lufs);
+                                analyzer.set_autoeq_gains(gains, freeze);
+                                if learning_reference {
+                                    *self.learned_reference.write() = learned;
+                                }
                             }
+                            pushed_audio = true;
+                            last_audio_rx = now;
+                        } else if now.duration_since(last_audio_rx) >= Duration::from_millis(24) {
+                            let sil_frames = ((dt_sec * INTERNAL_SAMPLE_RATE as f32).round()
+                                as usize)
+                                .clamp(64, 1024);
+                            let sc = sil_frames * 2;
+                            pre_buf[..sc].fill(0.0);
+                            post_buf[..sc].fill(0.0);
+                            analyzer.ingest_stereo_samples(&pre_buf[..sc], &post_buf[..sc]);
+                            pushed_audio = true;
                         }
                     }
                 }
             }
 
-            // Refresh FFT + Scope & publish binary TelemetrySnapshot at ~83 Hz (every 12 ms)
-            // Skip completely when UI window is hidden or destroyed in Zero-WebView Tray mode!
             if pushed_audio
                 && self.visualizer_active.load(Ordering::Relaxed)
                 && now.duration_since(last_vis_publish) >= Duration::from_millis(12)
             {
                 analyzer.refresh_spectrum_and_scope();
-                let mut tel = analyzer.snapshot().clone();
-                tel.system_volume = sys_vol;
-                tel.system_muted = sys_muted;
-                *self.telemetry.write() = tel;
+                let mut tel_guard = self.telemetry.write();
+                analyzer.snapshot().clone_into(&mut tel_guard);
+                tel_guard.system_volume = sys_vol;
+                tel_guard.system_muted = sys_muted;
                 last_vis_publish = now;
             }
 
@@ -1415,9 +1903,6 @@ impl AudioEngine {
         }
     }
 
-    /// Dedicated 66 Hz Lightweight Per-App Peak Meter Thread (`nada-meter-60hz`):
-    /// In `PassiveMonitor` mode, polls cached `IAudioMeterInformation::GetPeakValue()` handles
-    /// every 15 ms (<20 µs total) without touching `sysinfo`, giving butter-smooth 60+ FPS meters!
     fn meter_60hz_loop(self: Arc<Self>) {
         let _ = wasapi::initialize_mta();
         let timer = HighResTimer::new();
@@ -1441,18 +1926,18 @@ impl AudioEngine {
                     last_refresh = now;
                 }
                 poller.poll_peaks(&mut scratch);
-                *self.app_meters.write() = scratch.clone();
+                {
+                    let mut dst = self.app_meters.write();
+                    dst.clear();
+                    dst.extend_from_slice(&scratch);
+                }
                 timer.sleep_ms(15.0);
             } else {
-                // ActiveVirtualSink mode updates `app_meters` directly from lock-free worker atomics in `rt_pump_loop`
                 thread::sleep(Duration::from_millis(60));
             }
         }
     }
 
-    /// Dedicated MTA System Volume & Mute Synchronizer (`nada-sys-vol`):
-    /// Always runs (even when UI is destroyed in Zero-WebView Tray mode) at 50 Hz (<5 us/tick)
-    /// and wakes instantaneously via `unpark()` on UI Master volume/mute changes.
     fn sys_vol_loop(self: Arc<Self>) {
         let _ = wasapi::initialize_mta();
         let mut poller = SystemVolumePoller::new();
@@ -1499,8 +1984,6 @@ impl AudioEngine {
     }
 }
 
-/// Compare structural `EngineSnapshot` fields while ignoring minor float jitter on `peak_level`
-/// (which already streams at 60 Hz via binary `appMeters`), so unchanged polls return `None` over IPC.
 fn snapshot_meaningfully_changed(a: &EngineSnapshot, b: &EngineSnapshot) -> bool {
     if a.engine_mode != b.engine_mode
         || a.virtual_sink_id != b.virtual_sink_id
@@ -1513,6 +1996,8 @@ fn snapshot_meaningfully_changed(a: &EngineSnapshot, b: &EngineSnapshot) -> bool
         || a.active_autoswitch_rule != b.active_autoswitch_rule
         || (a.system_volume - b.system_volume).abs() > 0.004
         || a.system_muted != b.system_muted
+        || a.config_rev != b.config_rev
+        || a.last_warning != b.last_warning
         || a.status_message != b.status_message
         || (a.mic_vad_probability - b.mic_vad_probability).abs() > 0.04
         || a.devices != b.devices
@@ -1537,12 +2022,11 @@ fn snapshot_meaningfully_changed(a: &EngineSnapshot, b: &EngineSnapshot) -> bool
     false
 }
 
-/// Generates a rich multi-band studio musical test signal (sub-bass kick pulse, warm stereo chord,
-/// sweeping mid presence harmonic, and crisp hi-hat transients) so the 24-band EQ, Real-time AutoEQ,
-/// RGB Multiband Scrolling Waveform, Pre/Post Scope, and 256-bin RTA can be verified live anywhere.
 fn synthesize_studio_test_signal(buf: &mut [f32], clock: &mut u64, sr: f32) {
     use std::f32::consts::TAU;
-    let mut noise_state = (*clock as u32).wrapping_mul(1664525).wrapping_add(1013904223);
+    let mut noise_state = (*clock as u32)
+        .wrapping_mul(1664525)
+        .wrapping_add(1013904223);
     for frame in buf.as_chunks_mut::<2>().0 {
         let t = *clock as f32 / sr;
         *clock = clock.wrapping_add(1);

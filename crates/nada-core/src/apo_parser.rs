@@ -1,5 +1,11 @@
-use crate::models::{EqBand, EqMode, EqProfile, FilterSlope, FilterType, MAX_PARAMETRIC_BANDS};
+use crate::models::{
+    EqBand, EqMode, EqProfile, FilterSlope, FilterType, GRAPHIC_10_FREQS, GRAPHIC_31_FREQS,
+    MAX_PARAMETRIC_BANDS,
+};
 use thiserror::Error;
+
+pub const MAX_IMPORT_BYTES: usize = 512 * 1024;
+const MAX_FR_POINTS: usize = 4096;
 
 #[derive(Debug, Error)]
 pub enum ApoParseError {
@@ -7,6 +13,8 @@ pub enum ApoParseError {
     NoFiltersFound,
     #[error("Invalid frequency response CSV/TXT data (need at least 5 frequency points)")]
     InvalidFrequencyResponse,
+    #[error("Input text exceeds maximum supported size (512 KiB)")]
+    InputTooLarge,
 }
 
 /// Parse an Equalizer APO / AutoEQ / Squig.link Parametric EQ `.txt` file into an `EqProfile`.
@@ -17,6 +25,9 @@ pub enum ApoParseError {
 /// `Filter 2: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.70`
 /// `Filter 3: OFF HSC Fc 10000 Hz Gain -2.0 dB Q 0.71`
 pub fn parse_apo_txt(name: impl Into<String>, text: &str) -> Result<EqProfile, ApoParseError> {
+    if text.len() > MAX_IMPORT_BYTES {
+        return Err(ApoParseError::InputTooLarge);
+    }
     let mut preamp_db = 0.0f32;
     let mut bands = Vec::new();
     let mut next_id = 1u32;
@@ -75,26 +86,38 @@ pub fn parse_apo_txt(name: impl Into<String>, text: &str) -> Result<EqProfile, A
             };
             idx += 1;
 
-            let mut freq_hz = 1000.0f32;
+            let mut freq_hz: Option<f32> = None;
             let mut gain_db = 0.0f32;
             let mut q = 0.707f32;
 
             while idx < tokens.len() {
                 match tokens[idx].to_ascii_uppercase().as_str() {
                     "FC" => {
-                        if let Some(v) = tokens.get(idx + 1).and_then(|s| parse_number(s)) {
-                            freq_hz = v.clamp(20.0, 20_000.0);
+                        if let Some(v) = tokens
+                            .get(idx + 1)
+                            .and_then(|s| parse_number(s))
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                        {
+                            freq_hz = Some(v.clamp(20.0, 20_000.0));
                         }
                         idx += 2;
                     }
                     "GAIN" => {
-                        if let Some(v) = tokens.get(idx + 1).and_then(|s| parse_number(s)) {
+                        if let Some(v) = tokens
+                            .get(idx + 1)
+                            .and_then(|s| parse_number(s))
+                            .filter(|v| v.is_finite())
+                        {
                             gain_db = v.clamp(-24.0, 24.0);
                         }
                         idx += 2;
                     }
                     "Q" => {
-                        if let Some(v) = tokens.get(idx + 1).and_then(|s| parse_number(s)) {
+                        if let Some(v) = tokens
+                            .get(idx + 1)
+                            .and_then(|s| parse_number(s))
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                        {
                             q = v.clamp(0.1, 24.0);
                         }
                         idx += 2;
@@ -103,12 +126,16 @@ pub fn parse_apo_txt(name: impl Into<String>, text: &str) -> Result<EqProfile, A
                 }
             }
 
+            let Some(fc) = freq_hz else {
+                continue;
+            };
+
             if bands.len() < MAX_PARAMETRIC_BANDS {
                 bands.push(EqBand {
                     id: next_id,
                     enabled,
                     filter_type,
-                    freq_hz,
+                    freq_hz: fc,
                     gain_db,
                     q,
                     slope: FilterSlope::Db12,
@@ -136,34 +163,81 @@ pub fn parse_apo_txt(name: impl Into<String>, text: &str) -> Result<EqProfile, A
     })
 }
 
-/// Export an `EqProfile` to standard Equalizer APO `.txt` format.
+/// Export an `EqProfile` to standard Equalizer APO `.txt` format (supporting Parametric,
+/// Graphic10, and Graphic31 modes while stripping control newlines from profile names).
 pub fn export_apo_txt(profile: &EqProfile) -> String {
+    let safe_name = profile
+        .name
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_string();
     let mut out = String::new();
-    out.push_str(&format!("# Exported from NadaEQ — {}\n", profile.name));
-    out.push_str(&format!("Preamp: {:.2} dB\n", profile.preamp_db));
+    out.push_str(&format!("# Exported from NadaEQ — {safe_name}\n"));
+    let preamp = if profile.preamp_db.is_finite() {
+        profile.preamp_db.clamp(-24.0, 24.0)
+    } else {
+        0.0
+    };
+    out.push_str(&format!("Preamp: {:.2} dB\n", preamp));
 
-    for (i, band) in profile.bands.iter().enumerate() {
-        let state = if band.enabled { "ON" } else { "OFF" };
-        let ftype = match band.filter_type {
-            FilterType::Peaking => "PK",
-            FilterType::LowShelf => "LSC",
-            FilterType::HighShelf => "HSC",
-            FilterType::LowPass => "LPQ",
-            FilterType::HighPass => "HPQ",
-            FilterType::Notch => "NO",
-            FilterType::BandPass => "BP",
-            FilterType::Tilt => "TILT",
-            FilterType::AllPass => "AP",
-        };
-        out.push_str(&format!(
-            "Filter {}: {} {} Fc {:.1} Hz Gain {:.2} dB Q {:.3}\n",
-            i + 1,
-            state,
-            ftype,
-            band.freq_hz,
-            band.gain_db,
-            band.q
-        ));
+    match profile.mode {
+        EqMode::Parametric => {
+            for (i, band) in profile.bands.iter().take(MAX_PARAMETRIC_BANDS).enumerate() {
+                let state = if band.enabled { "ON" } else { "OFF" };
+                let ftype = match band.filter_type {
+                    FilterType::Peaking => "PK",
+                    FilterType::LowShelf => "LSC",
+                    FilterType::HighShelf => "HSC",
+                    FilterType::LowPass => "LPQ",
+                    FilterType::HighPass => "HPQ",
+                    FilterType::Notch => "NO",
+                    FilterType::BandPass => "BP",
+                    FilterType::Tilt => "TILT",
+                    FilterType::AllPass => "AP",
+                };
+                out.push_str(&format!(
+                    "Filter {}: {} {} Fc {:.1} Hz Gain {:.2} dB Q {:.3}\n",
+                    i + 1,
+                    state,
+                    ftype,
+                    band.freq_hz,
+                    band.gain_db,
+                    band.q
+                ));
+            }
+        }
+        EqMode::Graphic10 => {
+            for (i, (&fc, &g)) in GRAPHIC_10_FREQS
+                .iter()
+                .zip(profile.graphic10_gains.iter())
+                .enumerate()
+            {
+                let state = if g.abs() > 0.01 { "ON" } else { "OFF" };
+                out.push_str(&format!(
+                    "Filter {}: {} PK Fc {:.2} Hz Gain {:.2} dB Q 1.410\n",
+                    i + 1,
+                    state,
+                    fc,
+                    g
+                ));
+            }
+        }
+        EqMode::Graphic31 => {
+            for (i, (&fc, &g)) in GRAPHIC_31_FREQS
+                .iter()
+                .zip(profile.graphic31_gains.iter())
+                .enumerate()
+            {
+                let state = if g.abs() > 0.01 { "ON" } else { "OFF" };
+                out.push_str(&format!(
+                    "Filter {}: {} PK Fc {:.1} Hz Gain {:.2} dB Q 4.310\n",
+                    i + 1,
+                    state,
+                    fc,
+                    g
+                ));
+            }
+        }
     }
     out
 }
@@ -177,8 +251,14 @@ pub fn fit_fr_measurement_to_harman(
     bass_shelf_offset_db: f32,
     treble_shelf_offset_db: f32,
 ) -> Result<EqProfile, ApoParseError> {
+    if raw_csv.len() > MAX_IMPORT_BYTES {
+        return Err(ApoParseError::InputTooLarge);
+    }
     let mut points: Vec<(f32, f32)> = Vec::new();
     for line in raw_csv.lines() {
+        if points.len() >= MAX_FR_POINTS {
+            break;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('*') {
             continue;
@@ -367,5 +447,35 @@ Filter 4: ON HPQ Fc 30 Hz Gain 0.0 dB Q 0.707
         let fitted = fit_fr_measurement_to_harman("Custom IEM", &csv, 0.0, 0.0).expect("fit ok");
         assert_eq!(fitted.bands.len(), 10);
         assert!(fitted.preamp_db <= 0.0);
+    }
+
+    #[test]
+    fn apo_rejects_malformed_fc_sanitizes_newlines_and_exports_graphic_mode() {
+        // Missing/invalid Fc must be rejected instead of defaulting to 1000 Hz
+        let malformed = "Filter 1: ON PK Fc bad_num Hz Gain 4.0 dB Q 1.0\n";
+        assert!(matches!(
+            parse_apo_txt("Bad", malformed),
+            Err(ApoParseError::NoFiltersFound)
+        ));
+
+        // Oversized input rejected
+        let huge = "a".repeat(MAX_IMPORT_BYTES + 16);
+        assert!(matches!(
+            parse_apo_txt("Huge", &huge),
+            Err(ApoParseError::InputTooLarge)
+        ));
+
+        // Newline injection stripped and Graphic10 exported properly
+        let mut prof = EqProfile {
+            name: "MyPreset\nFilter 99: ON PK Fc 500 Hz Gain 20 dB Q 1.0".into(),
+            mode: EqMode::Graphic10,
+            ..EqProfile::default()
+        };
+        prof.graphic10_gains[0] = 4.5;
+        let exported = export_apo_txt(&prof);
+        let first_line = exported.lines().next().unwrap();
+        assert!(first_line.starts_with("# Exported from NadaEQ"));
+        assert!(!exported.contains("\nFilter 99:"));
+        assert!(exported.contains("Filter 1: ON PK Fc 31.25 Hz Gain 4.50 dB Q 1.410"));
     }
 }

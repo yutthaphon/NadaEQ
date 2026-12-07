@@ -44,6 +44,7 @@ export const AppMixerPanel: React.FC<Props> = ({
   // Imperative 60–165 FPS GPU-composited per-app peak meters (zero React re-renders!)
   const meterElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const displayPeaksRef = useRef<Map<number, number>>(new Map());
+  const lastVisualRef = useRef<Map<number, number>>(new Map());
 
   useEffect(() => {
     let alive = true;
@@ -53,34 +54,48 @@ export const AppMixerPanel: React.FC<Props> = ({
 
     const animateMeters = () => {
       if (!alive) return;
-      const nowMs = performance.now();
-      const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - lastMs) * 0.001));
-      lastMs = nowMs;
+      if (document.visibilityState === 'visible') {
+        const nowMs = performance.now();
+        const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - lastMs) * 0.001));
+        lastMs = nowMs;
 
-      liveByPid.clear();
-      const frame = frameRef.current;
-      if (frame && frame.appMeters.length >= 4) {
-        const m = frame.appMeters;
-        for (let i = 0; i + 3 < m.length; i += 4) {
-          const pid = Math.round(m[i]);
-          const peak = Math.max(m[i + 1], m[i + 2]);
-          const prev = liveByPid.get(pid) ?? 0;
-          if (peak > prev) liveByPid.set(pid, peak);
+        liveByPid.clear();
+        const frame = frameRef.current;
+        if (frame && frame.appMeters.length >= 4) {
+          const m = frame.appMeters;
+          for (let i = 0; i + 3 < m.length; i += 4) {
+            const pid = Math.round(m[i]);
+            const peak = Math.max(m[i + 1], m[i + 2]);
+            const prev = liveByPid.get(pid) ?? 0;
+            if (peak > prev) liveByPid.set(pid, peak);
+          }
         }
-      }
 
-      const attackAlpha = Math.min(1, dtSec * 42);
-      const decayFactor = Math.exp(-dtSec / 0.14);
+        const attackAlpha = Math.min(1, dtSec * 42);
+        const decayFactor = Math.exp(-dtSec / 0.14);
 
-      for (const [pid, el] of meterElsRef.current.entries()) {
-        const raw = liveByPid.get(pid) ?? 0;
-        const prev = displayPeaksRef.current.get(pid) ?? 0;
-        const next = raw >= prev ? prev + (raw - prev) * attackAlpha : prev * decayFactor;
-        const clamped = next < 0.0015 ? 0 : Math.min(1, next);
-        displayPeaksRef.current.set(pid, clamped);
-        // Perceptual dB-like meter scaling so normal listening volume fills 35–95% smoothly
-        const visual = clamped > 0 ? Math.min(1, Math.pow(clamped, 0.62)) : 0;
-        el.style.transform = `scaleX(${visual.toFixed(4)})`;
+        // Prune exited PIDs so Maps never leak across long sessions
+        for (const pid of displayPeaksRef.current.keys()) {
+          if (!meterElsRef.current.has(pid)) {
+            displayPeaksRef.current.delete(pid);
+            lastVisualRef.current.delete(pid);
+          }
+        }
+
+        for (const [pid, el] of meterElsRef.current.entries()) {
+          const raw = liveByPid.get(pid) ?? 0;
+          const prev = displayPeaksRef.current.get(pid) ?? 0;
+          const next = raw >= prev ? prev + (raw - prev) * attackAlpha : prev * decayFactor;
+          const clamped = next < 0.0015 ? 0 : Math.min(1, next);
+          displayPeaksRef.current.set(pid, clamped);
+          // Perceptual dB-like meter scaling so normal listening volume fills 35–95% smoothly
+          const visual = clamped > 0 ? Math.min(1, Math.pow(clamped, 0.62)) : 0;
+          const prevVis = lastVisualRef.current.get(pid) ?? -1;
+          if (visual !== prevVis && (visual > 0 || prevVis > 0)) {
+            lastVisualRef.current.set(pid, visual);
+            el.style.transform = `scaleX(${visual.toFixed(4)})`;
+          }
+        }
       }
 
       rafId = requestAnimationFrame(animateMeters);
@@ -143,6 +158,8 @@ export const AppMixerPanel: React.FC<Props> = ({
           <div style={{ display: 'flex', gap: 4 }}>
             <button
               className={`btn btn-sm btn-warn ${rule.solo ? 'active' : ''}`}
+              aria-label={`Solo ${rule.display_name}`}
+              aria-pressed={rule.solo}
               onClick={() => onUpdateAppRule({ ...rule, solo: !rule.solo })}
               title="Solo ฟังเฉพาะแอปนี้"
             >
@@ -150,6 +167,8 @@ export const AppMixerPanel: React.FC<Props> = ({
             </button>
             <button
               className={`btn btn-sm btn-danger ${rule.muted ? 'active' : ''}`}
+              aria-label={rule.muted ? `Unmute ${rule.display_name}` : `Mute ${rule.display_name}`}
+              aria-pressed={rule.muted}
               onClick={() => onUpdateAppRule({ ...rule, muted: !rule.muted })}
               title="Mute ปิดเสียงแอปนี้"
             >
@@ -182,6 +201,8 @@ export const AppMixerPanel: React.FC<Props> = ({
                 meterElsRef.current.set(opts.pid, el);
               } else {
                 meterElsRef.current.delete(opts.pid);
+                displayPeaksRef.current.delete(opts.pid);
+                lastVisualRef.current.delete(opts.pid);
               }
             }}
             style={
@@ -201,6 +222,7 @@ export const AppMixerPanel: React.FC<Props> = ({
             </div>
             <input
               type="range"
+              aria-label={`${rule.display_name} Volume`}
               className="studio-slider"
               style={{ width: '100%' }}
               min={0}
@@ -224,6 +246,7 @@ export const AppMixerPanel: React.FC<Props> = ({
             </div>
             <input
               type="range"
+              aria-label={`${rule.display_name} Stereo Pan`}
               className="studio-slider"
               style={{ width: '100%' }}
               min={-1}

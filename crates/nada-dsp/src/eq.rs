@@ -1,4 +1,4 @@
-use crate::convolution::StereoConvolver;
+use crate::convolution::{CONV_PARTITION_SIZE, LoadedImpulse, StereoConvolver};
 use nada_core::{
     EqBand, EqMode, EqProfile, FilterType, GRAPHIC_10_FREQS, GRAPHIC_31_FREQS,
     MAX_PARAMETRIC_BANDS, PhaseMode,
@@ -6,6 +6,21 @@ use nada_core::{
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
+
+pub const LINEAR_PHASE_FIR_LEN: usize = 1025;
+pub const LINEAR_PHASE_HALF_DELAY: usize = LINEAR_PHASE_FIR_LEN / 2; // 512 frames
+pub const LINEAR_PHASE_TOTAL_LATENCY: usize = CONV_PARTITION_SIZE + LINEAR_PHASE_HALF_DELAY; // 768 frames
+
+/// Portable zero-unsafe denormal & non-finite state scrubber for recursive IIR/SVF states.
+#[inline]
+pub fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-30 {
+        0.0
+    } else {
+        x
+    }
+}
 
 #[inline]
 pub fn db_to_linear(db: f32) -> f32 {
@@ -254,8 +269,26 @@ impl SvfStereoSection {
         self.ic2_r = 0.0;
     }
 
+    pub fn is_settled_bypass(&self) -> bool {
+        let c = self.current;
+        let t = self.target;
+        (t.m0 - 1.0).abs() < 1e-5
+            && t.a1.abs() < 1e-5
+            && t.m1.abs() < 1e-5
+            && t.m2.abs() < 1e-5
+            && (c.m0 - 1.0).abs() < 1e-4
+            && c.a1.abs() < 1e-4
+            && c.a2.abs() < 1e-4
+            && c.a3.abs() < 1e-4
+            && c.m1.abs() < 1e-4
+            && c.m2.abs() < 1e-4
+    }
+
     #[inline]
     pub fn process_stereo(&mut self, l: f32, r: f32, smooth_alpha: f32) -> (f32, f32) {
+        let l = if l.is_finite() { l } else { 0.0 };
+        let r = if r.is_finite() { r } else { 0.0 };
+
         // 1-pole smooth towards target coefficients for click-free live dragging
         self.current.a1 += (self.target.a1 - self.current.a1) * smooth_alpha;
         self.current.a2 += (self.target.a2 - self.current.a2) * smooth_alpha;
@@ -270,19 +303,22 @@ impl SvfStereoSection {
         let v3_l = l - self.ic2_l;
         let v1_l = c.a1 * self.ic1_l + c.a2 * v3_l;
         let v2_l = self.ic2_l + c.a2 * self.ic1_l + c.a3 * v3_l;
-        self.ic1_l = 2.0 * v1_l - self.ic1_l;
-        self.ic2_l = 2.0 * v2_l - self.ic2_l;
+        self.ic1_l = flush_denormal(2.0 * v1_l - self.ic1_l);
+        self.ic2_l = flush_denormal(2.0 * v2_l - self.ic2_l);
         let out_l = c.m0 * l + c.m1 * v1_l + c.m2 * v2_l;
 
         // Right channel
         let v3_r = r - self.ic2_r;
         let v1_r = c.a1 * self.ic1_r + c.a2 * v3_r;
         let v2_r = self.ic2_r + c.a2 * self.ic1_r + c.a3 * v3_r;
-        self.ic1_r = 2.0 * v1_r - self.ic1_r;
-        self.ic2_r = 2.0 * v2_r - self.ic2_r;
+        self.ic1_r = flush_denormal(2.0 * v1_r - self.ic1_r);
+        self.ic2_r = flush_denormal(2.0 * v2_r - self.ic2_r);
         let out_r = c.m0 * r + c.m1 * v1_r + c.m2 * v2_r;
 
-        (out_l, out_r)
+        (
+            if out_l.is_finite() { out_l } else { 0.0 },
+            if out_r.is_finite() { out_r } else { 0.0 },
+        )
     }
 }
 
@@ -305,7 +341,7 @@ impl Default for MultiStageBand {
 impl MultiStageBand {
     pub fn configure(&mut self, band: Option<&EqBand>, sample_rate: f32) {
         let Some(b) = band.filter(|b| b.enabled) else {
-            self.active_stages = 0;
+            // Keep existing `active_stages` running smoothly toward bypass to prevent zipper clicks (`DSP-M8`)!
             for s in &mut self.stages {
                 s.set_target(SvfCoeffs::bypass());
             }
@@ -315,7 +351,7 @@ impl MultiStageBand {
         match b.filter_type {
             FilterType::LowPass | FilterType::HighPass => {
                 let n = b.slope.stages().clamp(1, 4);
-                self.active_stages = n;
+                self.active_stages = self.active_stages.max(n);
                 let qs = butterworth_cascade_qs(n, b.q);
                 for (i, &q_val) in qs.iter().enumerate() {
                     if i < n {
@@ -332,7 +368,7 @@ impl MultiStageBand {
                 }
             }
             FilterType::Tilt => {
-                self.active_stages = 2;
+                self.active_stages = self.active_stages.max(2);
                 let half = b.gain_db * 0.5;
                 self.stages[0].set_target(SvfCoeffs::design(
                     FilterType::LowShelf,
@@ -353,7 +389,7 @@ impl MultiStageBand {
             }
             FilterType::AllPass => {
                 let n = b.slope.stages().clamp(1, 4);
-                self.active_stages = n;
+                self.active_stages = self.active_stages.max(n);
                 for i in 0..4 {
                     if i < n {
                         self.stages[i].set_target(SvfCoeffs::design(
@@ -369,7 +405,7 @@ impl MultiStageBand {
                 }
             }
             _ => {
-                self.active_stages = 1;
+                self.active_stages = self.active_stages.max(1);
                 self.stages[0].set_target(SvfCoeffs::design(
                     b.filter_type,
                     sample_rate,
@@ -387,6 +423,21 @@ impl MultiStageBand {
     pub fn snap_all(&mut self) {
         for s in &mut self.stages {
             s.snap_to_target();
+        }
+        self.trim_settled_bypass_stages();
+    }
+
+    pub fn reset_states(&mut self) {
+        for s in &mut self.stages {
+            s.reset_state();
+        }
+    }
+
+    fn trim_settled_bypass_stages(&mut self) {
+        while self.active_stages > 0 && self.stages[self.active_stages - 1].is_settled_bypass() {
+            self.stages[self.active_stages - 1].snap_to_target();
+            self.stages[self.active_stages - 1].reset_state();
+            self.active_stages -= 1;
         }
     }
 
@@ -463,12 +514,22 @@ impl SafetyLimiter {
     }
 }
 
+/// $C^1$-continuous, strictly monotonic soft-knee ceiling saturation bounded in `[-ceiling, +ceiling]`.
+/// Linear unity below `0.85 * ceiling`, smoothly joining `tanh` slope `1.0` at the knee (`DSP-H4`).
 #[inline]
-fn soft_clip(x: f32, ceiling: f32) -> f32 {
-    if x.abs() <= ceiling * 0.96 {
+pub fn soft_clip(x: f32, ceiling: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let c = ceiling.max(1e-4);
+    let abs_x = x.abs();
+    let knee = c * 0.85;
+    if abs_x <= knee {
         x
     } else {
-        ceiling * (x / ceiling).tanh()
+        let headroom = (c - knee).max(1e-6);
+        let compressed = knee + headroom * ((abs_x - knee) / headroom).tanh();
+        compressed.copysign(x)
     }
 }
 
@@ -495,7 +556,9 @@ pub fn synthesize_linear_phase_fir(profile: &EqProfile, sample_rate: f32) -> Vec
 
     let mut spectrum = vec![Complex::new(0.0f32, 0.0f32); BINS];
     for k in 0..BINS {
-        let lin = db_to_linear((mag_db[k] + auto_trim).clamp(-36.0, 24.0));
+        // `eval_profile_response_db` already includes `preamp_db` and `auto_trim` when `auto_gain` is on
+        let _ = auto_trim;
+        let lin = db_to_linear(mag_db[k].clamp(-36.0, 24.0));
         spectrum[k] = Complex::new(lin, 0.0);
     }
     spectrum[0].im = 0.0;
@@ -538,6 +601,9 @@ pub struct EqStudioProcessor {
     allpass_bands: [MultiStageBand; MAX_PARAMETRIC_BANDS],
     has_allpass: bool,
     fir_convolver: StereoConvolver,
+    fir_dry_l: Vec<f32>,
+    fir_dry_r: Vec<f32>,
+    fir_dry_pos: usize,
     last_fir_profile: Option<EqProfile>,
     graphic31_bands: [SvfStereoSection; 31],
     solo_filter: SvfStereoSection,
@@ -564,6 +630,9 @@ impl EqStudioProcessor {
             allpass_bands: std::array::from_fn(|_| MultiStageBand::default()),
             has_allpass: false,
             fir_convolver: StereoConvolver::new(sample_rate.round() as u32),
+            fir_dry_l: vec![0.0; LINEAR_PHASE_TOTAL_LATENCY],
+            fir_dry_r: vec![0.0; LINEAR_PHASE_TOTAL_LATENCY],
+            fir_dry_pos: 0,
             last_fir_profile: None,
             graphic31_bands: std::array::from_fn(|_| SvfStereoSection::default()),
             solo_filter: SvfStereoSection::default(),
@@ -577,7 +646,9 @@ impl EqStudioProcessor {
         }
     }
 
-    pub fn update_profile(&mut self, profile: &EqProfile, global_bypass: bool) {
+    /// Real-time safe profile update (ZERO FFT synthesis or allocation on the audio thread).
+    /// Linear-Phase FIR kernels are synthesized off-thread and installed via `install_linear_phase_fir`.
+    pub fn update_profile_rt(&mut self, profile: &EqProfile, global_bypass: bool) {
         self.mode = profile.mode;
         self.phase_mode = profile.phase_mode;
         self.target_bypass_wet = if global_bypass || profile.bypassed {
@@ -591,11 +662,15 @@ impl EqStudioProcessor {
         } else {
             0.0
         };
-        self.target_preamp_lin = db_to_linear((profile.preamp_db + auto_trim_db).clamp(-24.0, 24.0));
+        let preamp = if profile.preamp_db.is_finite() {
+            profile.preamp_db
+        } else {
+            0.0
+        };
+        self.target_preamp_lin = db_to_linear((preamp + auto_trim_db).clamp(-24.0, 24.0));
         self.limiter
             .configure(profile.limiter_enabled, profile.limiter_ceiling_db);
 
-        // Configure parametric bank & isolated All-Pass phase alignment bank (used in Linear-Phase mode)
         self.has_allpass = false;
         for i in 0..MAX_PARAMETRIC_BANDS {
             let band = profile.bands.get(i);
@@ -611,19 +686,6 @@ impl EqStudioProcessor {
             }
         }
 
-        // Re-synthesize Linear-Phase FIR kernel ONLY when profile actually changes
-        if profile.phase_mode == PhaseMode::LinearPhase
-            && self.last_fir_profile.as_ref() != Some(profile)
-        {
-            let fir = synthesize_linear_phase_fir(profile, self.sample_rate);
-            let ir = self
-                .fir_convolver
-                .compile_impulse_from_stereo("LinearPhaseEQ", &fir, &fir, false);
-            self.fir_convolver.install_impulse(ir);
-            self.last_fir_profile = Some(profile.clone());
-        }
-
-        // Configure graphic bank (10-band uses first 10 slots with Q=1.41, 31-band uses all 31 with Q=4.3)
         match profile.mode {
             EqMode::Graphic10 => {
                 for (i, band) in self.graphic31_bands.iter_mut().enumerate() {
@@ -658,9 +720,13 @@ impl EqStudioProcessor {
             EqMode::Parametric => {}
         }
 
-        // Band Solo isolator
         if let Some(solo_id) = profile.solo_band_id {
-            if let Some(b) = profile.bands.iter().find(|b| b.id == solo_id) {
+            if let Some(b) = profile
+                .bands
+                .iter()
+                .take(MAX_PARAMETRIC_BANDS)
+                .find(|b| b.id == solo_id)
+            {
                 self.solo_active = true;
                 self.solo_filter.set_target(SvfCoeffs::design(
                     FilterType::BandPass,
@@ -675,6 +741,53 @@ impl EqStudioProcessor {
         } else {
             self.solo_active = false;
         }
+    }
+
+    /// Install a pre-compiled Linear-Phase FIR impulse built off the audio thread (in-place FDL swap!).
+    pub fn install_linear_phase_fir(&mut self, ir: &Arc<LoadedImpulse>) {
+        self.fir_convolver.install_impulse_ref(ir);
+    }
+
+    /// Standalone convenience update (synthesizes Linear-Phase FIR synchronously when needed — for tests/offline).
+    pub fn update_profile(&mut self, profile: &EqProfile, global_bypass: bool) {
+        self.update_profile_rt(profile, global_bypass);
+        if profile.phase_mode == PhaseMode::LinearPhase
+            && self.last_fir_profile.as_ref() != Some(profile)
+        {
+            let fir = synthesize_linear_phase_fir(profile, self.sample_rate);
+            if let Ok(ir) = self
+                .fir_convolver
+                .compile_impulse_from_stereo("LinearPhaseEQ", &fir, &fir, false)
+            {
+                self.fir_convolver.install_impulse(ir);
+                self.last_fir_profile = Some(profile.clone());
+            }
+        }
+    }
+
+    pub fn clear_history(&mut self) {
+        for b in &mut self.parametric_bands {
+            b.reset_states();
+        }
+        for ap in &mut self.allpass_bands {
+            ap.reset_states();
+        }
+        for g in &mut self.graphic31_bands {
+            g.reset_state();
+        }
+        self.solo_filter.reset_state();
+        self.fir_convolver.clear_history();
+        self.fir_dry_l.fill(0.0);
+        self.fir_dry_r.fill(0.0);
+        self.fir_dry_pos = 0;
+    }
+
+    pub fn limiter_ceiling_lin(&self) -> f32 {
+        self.limiter.ceiling
+    }
+
+    pub fn limiter_enabled(&self) -> bool {
+        self.limiter.enabled
     }
 
     pub fn snap_parameters(&mut self) {
@@ -697,19 +810,38 @@ impl EqStudioProcessor {
         let sa = self.smooth_alpha;
         let ba = self.bypass_alpha;
         let solo_target = if self.solo_active { 1.0 } else { 0.0 };
+        let is_linear_phase = self.phase_mode == PhaseMode::LinearPhase;
 
         for frame in samples.as_chunks_mut::<2>().0 {
-            let dry_l = frame[0];
-            let dry_r = frame[1];
+            let dry_l = if frame[0].is_finite() { frame[0] } else { 0.0 };
+            let dry_r = if frame[1].is_finite() { frame[1] } else { 0.0 };
 
             self.current_preamp_lin += (self.target_preamp_lin - self.current_preamp_lin) * sa;
             self.current_bypass_wet += (self.target_bypass_wet - self.current_bypass_wet) * ba;
             self.solo_mix += (solo_target - self.solo_mix) * ba;
 
-            let (mut l, mut r) = if self.phase_mode == PhaseMode::LinearPhase {
-                // Linear-Phase FIR already bakes preamp + auto_gain + exact EQ magnitude with 0 deg phase distortion
+            // Keep 768-frame dry delay line aligned with Linear-Phase FIR group delay (`DSP-H3`)
+            let aligned_dry_l = if is_linear_phase {
+                let d = self.fir_dry_l[self.fir_dry_pos];
+                self.fir_dry_l[self.fir_dry_pos] = dry_l;
+                d
+            } else {
+                dry_l
+            };
+            let aligned_dry_r = if is_linear_phase {
+                let d = self.fir_dry_r[self.fir_dry_pos];
+                self.fir_dry_r[self.fir_dry_pos] = dry_r;
+                d
+            } else {
+                dry_r
+            };
+            if is_linear_phase {
+                self.fir_dry_pos = (self.fir_dry_pos + 1) % LINEAR_PHASE_TOTAL_LATENCY;
+            }
+
+            let (mut l, mut r) = if is_linear_phase {
                 let (mut fl, mut fr) = self.fir_convolver.process_wet_sample_pair(dry_l, dry_r);
-                if self.has_allpass {
+                if self.has_allpass && self.mode == EqMode::Parametric {
                     for ap in &mut self.allpass_bands {
                         let (nl, nr) = ap.process_stereo(fl, fr, sa);
                         fl = nl;
@@ -748,18 +880,26 @@ impl EqStudioProcessor {
             };
 
             if self.solo_mix > 1e-4 {
-                let (sl, sr) = self.solo_filter.process_stereo(dry_l, dry_r, sa);
+                let (sl, sr) = self.solo_filter.process_stereo(aligned_dry_l, aligned_dry_r, sa);
                 l = l * (1.0 - self.solo_mix) + sl * self.solo_mix;
                 r = r * (1.0 - self.solo_mix) + sr * self.solo_mix;
             }
 
             let wet = self.current_bypass_wet;
-            let mix_l = dry_l * (1.0 - wet) + l * wet;
-            let mix_r = dry_r * (1.0 - wet) + r * wet;
+            let mix_l = aligned_dry_l * (1.0 - wet) + l * wet;
+            let mix_r = aligned_dry_r * (1.0 - wet) + r * wet;
 
             let (out_l, out_r) = self.limiter.process_stereo(mix_l, mix_r);
             frame[0] = out_l;
             frame[1] = out_r;
+        }
+
+        // Trim stages that have smoothly converged to bypass (`DSP-M8`)
+        for band in &mut self.parametric_bands {
+            band.trim_settled_bypass_stages();
+        }
+        for ap in &mut self.allpass_bands {
+            ap.trim_settled_bypass_stages();
         }
     }
 }
@@ -769,12 +909,13 @@ fn estimate_auto_gain_db(profile: &EqProfile) -> f32 {
     let mut max_boost = 0.0f32;
     match profile.mode {
         EqMode::Parametric => {
-            for b in &profile.bands {
+            for b in profile.bands.iter().take(MAX_PARAMETRIC_BANDS) {
                 if b.enabled
                     && b.filter_type != FilterType::AllPass
                     && b.filter_type != FilterType::LowPass
                     && b.filter_type != FilterType::HighPass
                     && b.filter_type != FilterType::Notch
+                    && b.gain_db.is_finite()
                     && b.gain_db > max_boost
                 {
                     max_boost = b.gain_db;
@@ -783,14 +924,14 @@ fn estimate_auto_gain_db(profile: &EqProfile) -> f32 {
         }
         EqMode::Graphic10 => {
             for &g in &profile.graphic10_gains {
-                if g > max_boost {
+                if g.is_finite() && g > max_boost {
                     max_boost = g;
                 }
             }
         }
         EqMode::Graphic31 => {
             for &g in &profile.graphic31_gains {
-                if g > max_boost {
+                if g.is_finite() && g > max_boost {
                     max_boost = g;
                 }
             }
@@ -800,6 +941,7 @@ fn estimate_auto_gain_db(profile: &EqProfile) -> f32 {
 }
 
 /// Analytically evaluate the total magnitude response (in dB) of an `EqProfile` at each frequency in `freqs_hz`.
+/// Includes `preamp_db`, `auto_gain` trim (when active), and respects `MAX_PARAMETRIC_BANDS` (`DSP-M9`).
 pub fn eval_profile_response_db(
     profile: &EqProfile,
     freqs_hz: &[f32],
@@ -815,7 +957,7 @@ pub fn eval_profile_response_db(
     let mut sections: Vec<SvfCoeffs> = Vec::with_capacity(32);
     match profile.mode {
         EqMode::Parametric => {
-            for b in &profile.bands {
+            for b in profile.bands.iter().take(MAX_PARAMETRIC_BANDS) {
                 if !b.enabled {
                     continue;
                 }
@@ -892,12 +1034,24 @@ pub fn eval_profile_response_db(
         }
     }
 
+    let auto_trim = if profile.auto_gain {
+        estimate_auto_gain_db(profile)
+    } else {
+        0.0
+    };
+    let total_preamp = (if profile.preamp_db.is_finite() {
+        profile.preamp_db
+    } else {
+        0.0
+    } + auto_trim)
+        .clamp(-24.0, 24.0);
+
     for i in 0..n {
         let mut mag_sq = 1.0f32;
         for sec in &sections {
             mag_sq *= sec.magnitude_sq(freqs_hz[i], sample_rate);
         }
-        out_db[i] = 10.0 * mag_sq.max(1e-12).log10() + profile.preamp_db;
+        out_db[i] = 10.0 * mag_sq.max(1e-12).log10() + total_preamp;
     }
 }
 
@@ -930,10 +1084,12 @@ mod tests {
     #[test]
     fn peaking_12db_at_1khz_accuracy() {
         let sr = 48_000.0;
-        let mut profile = EqProfile::default();
-        profile.auto_gain = false;
-        profile.limiter_enabled = false;
-        profile.bands = vec![EqBand::peaking(1, 1000.0, 12.0, 2.0)];
+        let profile = EqProfile {
+            auto_gain: false,
+            limiter_enabled: false,
+            bands: vec![EqBand::peaking(1, 1000.0, 12.0, 2.0)],
+            ..EqProfile::default()
+        };
 
         let mut proc = EqStudioProcessor::new(sr);
         proc.update_profile(&profile, false);
@@ -958,23 +1114,24 @@ mod tests {
     #[test]
     fn lowpass_24db_per_oct_attenuates_stopband() {
         let sr = 48_000.0;
-        let mut profile = EqProfile::default();
-        profile.auto_gain = false;
-        profile.limiter_enabled = false;
-        profile.bands = vec![EqBand {
-            id: 1,
-            enabled: true,
-            filter_type: FilterType::LowPass,
-            freq_hz: 1000.0,
-            gain_db: 0.0,
-            q: 0.707,
-            slope: FilterSlope::Db24,
-        }];
+        let profile = EqProfile {
+            auto_gain: false,
+            limiter_enabled: false,
+            bands: vec![EqBand {
+                id: 1,
+                enabled: true,
+                filter_type: FilterType::LowPass,
+                freq_hz: 1000.0,
+                gain_db: 0.0,
+                q: 0.707,
+                slope: FilterSlope::Db24,
+            }],
+            ..EqProfile::default()
+        };
 
         let mut proc = EqStudioProcessor::new(sr);
         proc.update_profile(&profile, false);
         proc.snap_parameters();
-        // 2 octaves above 1kHz = 4kHz -> 4th-order Butterworth ~ -48 dB
         let gain_4k = measure_sine_gain_db(&mut proc, 4000.0, sr);
         assert!(
             gain_4k < -42.0,
@@ -985,12 +1142,14 @@ mod tests {
     #[test]
     fn safety_limiter_clamps_plus_18db_hot_sine() {
         let sr = 48_000.0;
-        let mut profile = EqProfile::default();
-        profile.auto_gain = false;
-        profile.limiter_enabled = true;
-        profile.limiter_ceiling_db = -0.1;
-        profile.preamp_db = 18.0; // ~8x linear overload!
-        profile.bands.clear();
+        let profile = EqProfile {
+            auto_gain: false,
+            limiter_enabled: true,
+            limiter_ceiling_db: -0.1,
+            preamp_db: 18.0,
+            bands: Vec::new(),
+            ..EqProfile::default()
+        };
 
         let mut proc = EqStudioProcessor::new(sr);
         proc.update_profile(&profile, false);
@@ -1013,17 +1172,68 @@ mod tests {
     }
 
     #[test]
+    fn soft_clip_knee_is_c1_continuous_and_strictly_monotonic() {
+        let ceiling = db_to_linear(-0.1);
+        let mut prev = -ceiling;
+        let steps = 2000;
+        for i in 0..=steps {
+            let x = -2.0 + 4.0 * (i as f32 / steps as f32);
+            let y = soft_clip(x, ceiling);
+            assert!(y.is_finite() && y.abs() <= ceiling + 1e-6);
+            assert!(
+                y >= prev - 1e-6,
+                "soft_clip must be monotonic: at x={x}, prev={prev}, y={y}"
+            );
+            if i > 0 {
+                let jump = (y - prev).abs();
+                assert!(
+                    jump < 0.005,
+                    "discontinuity detected in soft_clip at x={x}: jump={jump}"
+                );
+            }
+            prev = y;
+        }
+    }
+
+    #[test]
+    fn svf_recovers_cleanly_from_nan_input_without_poisoning_stream() {
+        let sr = 48_000.0;
+        let mut proc = EqStudioProcessor::new(sr);
+        let profile = EqProfile {
+            auto_gain: false,
+            limiter_enabled: false,
+            bands: vec![EqBand::peaking(1, 1000.0, 6.0, 1.2)],
+            ..EqProfile::default()
+        };
+        proc.update_profile(&profile, false);
+        proc.snap_parameters();
+
+        let mut poison = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+        proc.process_interleaved_stereo(&mut poison);
+        assert!(poison.iter().all(|s| s.is_finite()));
+
+        let gain_1k = measure_sine_gain_db(&mut proc, 1000.0, sr);
+        assert!(
+            (gain_1k - 6.0).abs() < 0.5,
+            "SVF should recover cleanly after NaN spike, got {gain_1k:.2} dB"
+        );
+    }
+
+    #[test]
     fn analytical_response_matches_tilt_pivot() {
-        let mut profile = EqProfile::default();
-        profile.bands = vec![EqBand {
-            id: 1,
-            enabled: true,
-            filter_type: FilterType::Tilt,
-            freq_hz: 1000.0,
-            gain_db: 6.0,
-            q: 0.707,
-            slope: FilterSlope::Db12,
-        }];
+        let profile = EqProfile {
+            auto_gain: false,
+            bands: vec![EqBand {
+                id: 1,
+                enabled: true,
+                filter_type: FilterType::Tilt,
+                freq_hz: 1000.0,
+                gain_db: 6.0,
+                q: 0.707,
+                slope: FilterSlope::Db12,
+            }],
+            ..EqProfile::default()
+        };
         let freqs = [100.0, 1000.0, 10_000.0];
         let mut out = [0.0f32; 3];
         eval_profile_response_db(&profile, &freqs, 48_000.0, &mut out);

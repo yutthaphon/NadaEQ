@@ -8,9 +8,9 @@
       titleEn: "24-Band Cytomic SVF, 1025-Tap Linear-Phase FIR & Real-Time AutoEQ",
       titleTh: "อีควอไลเซอร์ 24-Band SVF, 1025-Tap Linear-Phase FIR และ AutoEQ สด",
       descEn:
-        "Shape every frequency band interactively over a live 256-bin Pre/Post FFT spectrum and RGB Multiband Waveform. Toggle between zero-latency Minimum-Phase SVF and 0° phase-distortion Linear-Phase FIR mastering in one click.",
+        "Shape every frequency band interactively over a live 256-bin Pre/Post FFT spectrum and RGB Multiband Waveform. Toggle between zero-latency Minimum-Phase SVF and constant group-delay 1025-Tap Linear-Phase FIR mastering in one click.",
       descTh:
-        "ปรับแต่งเสียงทุกย่านความถี่บนกราฟ Pre/Post RTA 256-bin และคลื่นเสียง RGB 3 ย่านแบบสดๆ สลับระหว่างโหมด Minimum-Phase (0 ms) สำหรับเล่นเกม และ 1025-Tap Linear-Phase FIR (0° Phase) สำหรับฟังเพลงระดับ Mastering ในคลิกเดียว",
+        "ปรับแต่งเสียงทุกย่านความถี่บนกราฟ Pre/Post RTA 256-bin และคลื่นเสียง RGB 3 ย่านแบบสดๆ สลับระหว่างโหมด Minimum-Phase (0 ms) สำหรับเล่นเกม และ 1025-Tap Linear-Phase FIR (Group Delay คงที่ ไร้ Phase Dispersion) สำหรับฟังเพลงระดับ Mastering ในคลิกเดียว",
       bulletsEn: [
         "Parametric 24-Band, 10-Band & 31-Band Graphic modes with Peaking, Shelf, Pass, Notch, Tilt, and All-Pass Phase filters.",
         "12-Band Real-Time AutoEQ with Silence Freeze gate (-52 dBFS) and Custom Reference Learner from your favorite track.",
@@ -28,9 +28,9 @@
       titleEn: "5-Module Psychoacoustic ViPER / FxSound / Wavelet FX Rack",
       titleTh: "แผงเอฟเฟกต์จิตสวนศาสตร์ ViPER / FxSound / Wavelet ครบ 5 โมดูล",
       descEn:
-        "Tactile rotary studio knobs engineered in zero-allocation Rust to bring deep sub-bass punch, crystal vocal sparkle, 3D soundstage width, and warm 6N1J vacuum-tube harmonics to any headphones or speakers.",
+        "Tactile rotary studio knobs engineered in steady-state zero-allocation pure Rust to bring deep sub-bass punch, crystal vocal sparkle, 3D soundstage width, and warm 6N1J vacuum-tube harmonics to any headphones or speakers.",
       descTh:
-        "ปุ่มหมุนสไตล์ฮาร์ดแวร์อนาล็อกเขียนด้วย Rust ล้วน Zero-Allocation เพิ่มน้ำหนักเบสลึก ความใสกังวานของเสียงร้อง เวทีเสียงกว้าง 3 มิติ และความอุ่นของหลอดสุญญากาศ 6N1J ให้หูฟังและลำโพงทุกตัว",
+        "ปุ่มหมุนสไตล์ฮาร์ดแวร์อนาล็อกเขียนด้วย Rust ล้วน Steady-State Zero-Allocation เพิ่มน้ำหนักเบสลึก ความใสกังวานของเสียงร้อง เวทีเสียงกว้าง 3 มิติ และความอุ่นของหลอดสุญญากาศ 6N1J ให้หูฟังและลำโพงทุกตัว",
       bulletsEn: [
         "ViPER Bass (Natural / Pure Punch+ / Subwoofer) combines LowShelf foundation, peaking punch, and sub-harmonic synthesis.",
         "FxSound Clarity & Ambience pairs a +6.5 dB 3.8 kHz HighShelf air lift with a DC-blocked asymmetric harmonic exciter.",
@@ -45,21 +45,21 @@
     {
       id: "spatial",
       img: "images/spatial-hrtf.png",
-      titleEn: "Binaural Virtual 7.1 Surround & Custom .sofa / HRIR Spatial Studio",
-      titleTh: "ระบบเสียงรอบทิศทาง Virtual 7.1 และโหลดโปรไฟล์ .sofa / HRIR",
+      titleEn: "Binaural Virtual 7.1 Surround & Custom HRIR / .sofa Spatial Studio",
+      titleTh: "ระบบเสียงรอบทิศทาง Virtual 7.1 และโหลดโปรไฟล์ HRIR / .sofa",
       descEn:
-        "Project stereo and surround mixes onto an externalized 7.1 virtual speaker ring calibrated to your head width, pinna elevation cues, and room ambience — or load custom measured AES69 .sofa and stereo .wav HRIR datasets.",
+        "Project stereo and surround mixes onto an externalized 7.1 virtual speaker ring calibrated to your head width, pinna elevation cues, and room ambience — or load HeSuVi / KEMAR .wav HRIR (2/7/14-ch) and uncompressed .sofa datasets.",
       descTh:
-        "จำลองเวทีลำโพง 7.1 รอบทิศทางที่ปรับระยะความกว้างศีรษะ รอยหยักใบหู (Pinna Cues) และเสียงสะท้อนห้องได้ละเอียด พร้อมโหลดไฟล์ AES69 .sofa หรือ .wav HRIR มาประมวลผลผ่าน Partitioned Convolver",
+        "จำลองเวทีลำโพง 7.1 รอบทิศทางที่ปรับระยะความกว้างศีรษะ รอยหยักใบหู (Pinna Cues) และเสียงสะท้อนห้องได้ละเอียด พร้อมโหลดไฟล์ HeSuVi / KEMAR .wav HRIR (2/7/14-ch) หรือ Uncompressed .sofa มาประมวลผลผ่าน Partitioned Convolver",
       bulletsEn: [
-        "Calibrated KEMAR Standard, Wide Cinema, and Nearfield Studio binaural head-shadow ILD & ITD profiles.",
-        "Independent LFE subwoofer gain, room ambience mix, and custom head-width (12–19 cm) tuning.",
-        "Direct AES69 .sofa & stereo .wav HRIR validation and zero-allocation partitioned FFT convolution.",
+        "Calibrated KEMAR Reference, Gaming FPS 7.1, Cinema Theater 7.1, and Studio Nearfield binaural ILD & ITD profiles.",
+        "Independent LFE subwoofer gain, room ambience mix, and custom head-width (12–22 cm) tuning.",
+        "Off-RT loaded HeSuVi / KEMAR .wav HRIR & uncompressed .sofa validation into latency-aligned partitioned FFT convolution.",
       ],
       bulletsTh: [
-        "โปรไฟล์ KEMAR Standard, Wide Cinema และ Nearfield Studio คำนวณค่าหน่วงต่างหู ITD และเงาศีรษะ ILD แม่นยำ",
-        "ปรับระดับซับวูฟเฟอร์ LFE, บรรยากาศห้อง และระยะความกว้างศีรษะ (12–19 ซม.) แยกอิสระ",
-        "โหลดและตรวจสอบไฟล์ .sofa (AES69) หรือ .wav HRIR ตรงเข้าเอนจิน Partitioned FFT Convolution",
+        "โปรไฟล์ KEMAR Reference, Gaming FPS 7.1, Cinema Theater 7.1 และ Studio Nearfield คำนวณค่าหน่วงต่างหู ITD และเงาศีรษะ ILD แม่นยำ",
+        "ปรับระดับซับวูฟเฟอร์ LFE, บรรยากาศห้อง และระยะความกว้างศีรษะ (12–22 ซม.) แยกอิสระ",
+        "โหลดและตรวจสอบไฟล์ HeSuVi / KEMAR .wav HRIR หรือ Uncompressed .sofa นอกเธรด RT เข้าสู่ Partitioned FFT Convolution",
       ],
     },
     {
@@ -68,11 +68,11 @@
       titleEn: "Per-App Mixer, Isolated Pre-Master EQ/FX & Smart Output Router",
       titleTh: "มิกเซอร์แยกเสียงรายแอป พร้อม EQ/FX รายโปรแกรมและแยกช่องลำโพง",
       descEn:
-        "Capture every application's full process tree via Windows WASAPI Process Loopback with 66 Hz GPU-composited peak meters, individual 0–150% volume, stereo pan, Solo/Mute, per-app EQ/FX, and per-app hardware output routing.",
+        "Capture every application's full process tree via Windows WASAPI Process Loopback with native VSync GPU-composited peak meters, individual 0–150% volume, stereo pan, Solo/Mute, per-app EQ/FX, and per-app hardware output routing.",
       descTh:
-        "จับเสียงแยกตามตระกูลโปรเซสของแต่ละโปรแกรมด้วย WASAPI Process Loopback พร้อมแถบวัดเสียง GPU 66 Hz ปรับความดัง 0–150%, Pan ซ้าย/ขวา, Solo/Mute, EQ/FX แยกแอป และเลือกส่งเสียงแต่ละแอปออกคนละลำโพง/หูฟัง",
+        "จับเสียงแยกตามตระกูลโปรเซสของแต่ละโปรแกรมด้วย WASAPI Process Loopback พร้อมแถบวัดเสียง GPU ลื่นตามอัตรารีเฟรชจอ ปรับความดัง 0–150%, Pan ซ้าย/ขวา, Solo/Mute, EQ/FX แยกแอป และเลือกส่งเสียงแต่ละแอปออกคนละลำโพง/หูฟัง",
       bulletsEn: [
-        "Cross-App Voice Unmasking automatically ducks vocal bands (300 Hz–3.5 kHz) on music apps when Discord/LINE speaks.",
+        "Cross-App Voice Unmasking automatically ducks vocal bands (315 Hz–4 kHz) on music apps when Discord/LINE speaks.",
         "Filters out audiodg.exe and silent OS/OEM background helpers so only real user applications appear.",
         "Seamless fallback to Priority List primary device whenever a pinned USB DAC or Bluetooth headset disconnects.",
       ],
@@ -92,14 +92,14 @@
       descTh:
         "เรียงลำดับอุปกรณ์หลัก-รองครั้งเดียวเพื่อสลับอัตโนมัติเมื่อเสียบหรือถอด DAC/Bluetooth ออกเสียงพร้อมกัน 2 อุปกรณ์พร้อมหน่วงเวลา 0–500 ms แก้ดีเลย์หูฟังไร้สาย และรองรับ WASAPI Exclusive + Bit-Perfect Bypass",
       bulletsEn: [
-        "40 ms click-free raised-cosine crossfade + 20 ms pre-roll jitter cushion for glitch-free Bluetooth A2DP playback.",
+        "40 ms click-free raised-cosine fade-in on output switches + 20 ms pre-roll jitter cushion for glitch-free Bluetooth A2DP playback.",
         "WASAPI Exclusive Mode (Float32 / 24-in-32 PCM / 16-bit TPDF Dither) and Pure Direct Bit-Perfect Bypass.",
-        "Built-in 1-click WHQL VB-Audio Virtual Cable SetupAPI installer with strict Anti-Feedback Loop protection.",
+        "Built-in SHA-256 pinned 1-click WHQL VB-Audio Virtual Cable SetupAPI installer with strict Anti-Feedback Loop protection (zero TrustedPublisher changes).",
       ],
       bulletsTh: [
-        "ครอสเฟด 40 ms ไร้เสียงป๊อป + Pre-roll 20 ms ลดอาการสะดุดสำหรับหูฟัง Bluetooth A2DP",
+        "เฟดอิน 40 ms ไร้เสียงป๊อปเมื่อสลับอุปกรณ์ + Pre-roll 20 ms ลดอาการสะดุดสำหรับหูฟัง Bluetooth A2DP",
         "รองรับ WASAPI Exclusive Mode (Float32 / 24-in-32 PCM / 16-bit TPDF Dither) และ Pure Direct Bit-Perfect Bypass",
-        "ติดตั้งไดรเวอร์ WHQL VB-Audio Virtual Cable ผ่าน SetupAPI ในตัว พร้อมระบบป้องกันเสียงหอนวนลูป 100%",
+        "ติดตั้งไดรเวอร์ WHQL VB-Audio Virtual Cable ผ่าน SetupAPI ที่ตรวจ SHA-256 ในตัว พร้อมระบบป้องกันเสียงหอนวนลูป (ไม่แก้ไข TrustedPublisher)",
       ],
     },
     {
@@ -108,17 +108,17 @@
       titleEn: "AI Microphone Studio (nnnoiseless RNNoise) & Live Vocal Chain",
       titleTh: "สตูดิโอไมโครโฟน AI ตัดเสียงรบกวน (nnnoiseless RNNoise) สด",
       descEn:
-        "Eliminate fan hum, mechanical keyboard clicks, and room echo in real time using pure-Rust RNNoise neural denoising paired with live Speech VAD telemetry, Noise Gate, Compressor, De-Esser, and 5-Band Vocal EQ.",
+        "Eliminate fan hum, mechanical keyboard clicks, and room echo in real time using pure-Rust RNNoise neural denoising paired with live Speech VAD telemetry, 40–180 Hz Rumble HPF, Noise Gate, 6 dB Soft-Knee Broadcast Compressor, and 5-Band Vocal EQ.",
       descTh:
-        "ตัดเสียงพัดลม เสียงคีย์บอร์ด และเสียงก้องห้องแบบเรียลไทม์ด้วยโครงข่ายประสาทเทียม RNNoise ภาษา Rust แท้ คู่กับมาตรวัด Speech VAD สด, Noise Gate, Vocal Compressor, De-Esser และ EQ เสียงพูด 5 ย่านความถี่",
+        "ตัดเสียงพัดลม เสียงคีย์บอร์ด และเสียงก้องห้องแบบเรียลไทม์ด้วยโครงข่ายประสาทเทียม RNNoise ภาษา Rust แท้ คู่กับมาตรวัด Speech VAD สด, Rumble HPF 40–180 Hz, Noise Gate, Broadcast Compressor Soft-Knee 6 dB และ EQ เสียงพูด 5 ย่านความถี่",
       bulletsEn: [
         "Zero external Python/CUDA runtime required — runs natively on CPU inside the Rust audio engine.",
-        "Live Speech Voice Activity Detection (VAD) probability meter with adjustable Gate threshold and De-Esser.",
+        "Live Speech Voice Activity Detection (VAD) probability meter with adjustable Rumble HPF, Noise Gate, and 6 dB Soft-Knee Compressor.",
         "Pairs cleanly with Foreground Auto-Profile Switching, Global Hotkeys, and Zero-WebView Tray Mode.",
       ],
       bulletsTh: [
         "ไม่ต้องลง Python หรือ CUDA เพิ่ม ทำงานบน CPU แบบเนทีฟภายในเอนจิน Rust ล้วน",
-        "มาตรวัดตรวจจับเสียงพูด Speech VAD แบบเรียลไทม์ ปรับค่า Noise Gate และลดเสียงซิบ (De-Esser) ได้ละเอียด",
+        "มาตรวัดตรวจจับเสียงพูด Speech VAD แบบเรียลไทม์ ปรับค่า Rumble HPF, Noise Gate และ Soft-Knee Compressor ได้ละเอียด",
         "ทำงานร่วมกับระบบสลับโปรไฟล์ตามเกมเบื้องหน้า, ปุ่มลัดทั่วระบบ และโหมด Zero-WebView Tray ได้อย่างลงตัว",
       ],
     },

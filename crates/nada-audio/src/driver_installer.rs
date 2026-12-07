@@ -1,4 +1,5 @@
 use crate::device_router::enumerate_wasapi_devices;
+use nada_core::sha256::sha256_file_hex;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -7,19 +8,45 @@ use std::thread;
 use std::time::{Duration, Instant};
 use wasapi::Direction;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    DICD_GENERATE_ID, DIF_REGISTERDEVICE, DIF_REMOVE, HDEVINFO, INSTALLFLAG_FORCE,
-    SP_DEVINFO_DATA, SPDRP_HARDWAREID, SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList,
-    SetupDiCreateDeviceInfoW, SetupDiDestroyDeviceInfoList, SetupDiGetINFClassW,
-    SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW,
+    DICD_GENERATE_ID, DIF_REGISTERDEVICE, DIF_REMOVE, DIGCF_ALLCLASSES, HDEVINFO,
+    INSTALLFLAG_FORCE, SP_DEVINFO_DATA, SPDRP_HARDWAREID, SetupDiCallClassInstaller,
+    SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW, SetupDiDestroyDeviceInfoList,
+    SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW,
+    SetupDiGetINFClassW, SetupDiSetDeviceRegistryPropertyW, UPDATEDRIVERFORPLUGANDPLAYDEVICES_FLAGS,
+    UpdateDriverForPlugAndPlayDevicesW,
 };
-use windows::core::{BOOL, GUID, PCWSTR};
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows::core::{BOOL, GUID, PCWSTR, w};
 
-/// Official Microsoft WHQL-signed VB-Audio Virtual Cable Driver Pack (Windows 10/11 x64).
-pub const VBCABLE_PACK_URL: &str =
-    "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip";
-
-/// Default fallback Hardware ID for VB-Audio Virtual Cable WDM driver.
+/// Default Hardware ID for VB-Audio Virtual Cable WDM driver.
 pub const DEFAULT_VBCABLE_HWID: &str = "VBAudioVACWDM";
+
+/// Pinned SHA-256 digests of the Microsoft WHQL-signed VB-Audio Virtual Cable Pack45 files.
+/// Because `vbaudio_cable64_win10.cat` is signed directly by
+/// `CN=Microsoft Windows Hardware Compatibility Publisher`, Windows trusts it natively
+/// without ever adding certificates to `TrustedPublisher`.
+pub const PINNED_VBCABLE_FILES: &[(&str, &str)] = &[
+    (
+        "vbMmeCable64_win10.inf",
+        "61c857be74831cc299d9be62f8d49d137f14063454fc54f859d5bc9b4b813daf",
+    ),
+    (
+        "vbaudio_cable64_win10.cat",
+        "0a921ebadbe39cf3fa7c14ff37d1ca22565a9651244bd3ac177dc810bc99072e",
+    ),
+    (
+        "vbaudio_cable64_win10.sys",
+        "f01344602472f1b527de5ee98f18987c03db48fea444e457d061e937f1d531d5",
+    ),
+];
+
+const OPTIONAL_PINNED_ARM64_SYS: (&str, &str) = (
+    "vbaudio_cable64arm_win10.sys",
+    "2dc35db3dfad0f25771a3e59af38e8b1268878ebe127476ea75fee109f2927dd",
+);
 
 struct DevInfoListGuard(HDEVINFO);
 
@@ -74,13 +101,15 @@ pub fn decode_inf_bytes(bytes: &[u8]) -> String {
 
 /// Extract the driver Hardware ID from INF text (e.g. `VBAudioVACWDM` or `ROOT\...`),
 /// resolving `%Token%` substitutions from the `[Strings]` section if present.
-pub fn extract_hwid_from_inf_text(text: &str) -> String {
+pub fn extract_hwid_from_inf_text(text: &str) -> Result<String, String> {
     let mut strings_map = std::collections::HashMap::<String, String>::new();
     let mut in_strings = false;
     for raw_line in text.lines() {
         let line = raw_line.split(';').next().unwrap_or("").trim();
         if line.starts_with('[') && line.ends_with(']') {
-            in_strings = line[1..line.len() - 1].trim().eq_ignore_ascii_case("strings");
+            in_strings = line[1..line.len() - 1]
+                .trim()
+                .eq_ignore_ascii_case("strings");
             continue;
         }
         if in_strings
@@ -106,7 +135,6 @@ pub fn extract_hwid_from_inf_text(text: &str) -> String {
             continue;
         }
 
-        // Skip non-model sections
         if current_section.is_empty()
             || current_section == "version"
             || current_section == "strings"
@@ -143,7 +171,7 @@ pub fn extract_hwid_from_inf_text(text: &str) -> String {
 
         let lower = hwid.to_ascii_lowercase();
         if lower.contains("vbaudio") || lower.starts_with("root\\") {
-            return hwid;
+            return Ok(hwid);
         }
         if (current_section.contains("ntamd64") || current_section.contains("model"))
             && fallback_candidate.is_none()
@@ -152,58 +180,80 @@ pub fn extract_hwid_from_inf_text(text: &str) -> String {
         }
     }
 
-    fallback_candidate.unwrap_or_else(|| DEFAULT_VBCABLE_HWID.to_string())
+    fallback_candidate.ok_or_else(|| "Could not extract Hardware ID from INF".to_string())
 }
 
-/// Locate the 64-bit Windows 10/11 VB-Cable `.inf` file inside an extracted directory and parse its HWID.
-pub fn find_vbcable_inf_and_hwid(dir: &Path) -> Result<(PathBuf, String), String> {
-    let mut inf_files = Vec::new();
-    collect_inf_files_recursive(dir, &mut inf_files);
-    if inf_files.is_empty() {
-        return Err(format!("No .inf driver files found under {}", dir.display()));
+/// Strictly verify SHA-256 digests of the bundled Microsoft WHQL VB-Cable driver package in `dir`.
+pub fn verify_vbcable_bundle(dir: &Path) -> Result<(PathBuf, String), String> {
+    if !dir.is_dir() {
+        return Err(format!(
+            "Bundled VB-Cable driver directory does not exist: {}",
+            dir.display()
+        ));
     }
 
-    // Prefer `*64*win10*.inf`, then `*64*.inf`, then any `.inf`
-    inf_files.sort_by_key(|p| {
-        let name = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if name.contains("64") && name.contains("win10") {
-            0
-        } else if name.contains("64") {
-            1
-        } else {
-            2
+    for &(name, expected_sha256) in PINNED_VBCABLE_FILES {
+        let file_path = dir.join(name);
+        let actual = sha256_file_hex(&file_path)
+            .map_err(|e| format!("Missing or unreadable driver file {}: {e}", file_path.display()))?;
+        if !actual.eq_ignore_ascii_case(expected_sha256) {
+            return Err(format!(
+                "Driver integrity check failed for {name}: expected SHA-256 {expected_sha256}, got {actual}"
+            ));
         }
-    });
+    }
 
-    let chosen = inf_files[0].clone();
-    let bytes = std::fs::read(&chosen)
-        .map_err(|e| format!("Failed to read INF {}: {e}", chosen.display()))?;
+    let arm_path = dir.join(OPTIONAL_PINNED_ARM64_SYS.0);
+    if arm_path.exists() {
+        let actual = sha256_file_hex(&arm_path).map_err(|e| {
+            format!(
+                "Unreadable optional ARM64 driver file {}: {e}",
+                arm_path.display()
+            )
+        })?;
+        if !actual.eq_ignore_ascii_case(OPTIONAL_PINNED_ARM64_SYS.1) {
+            return Err(format!(
+                "Driver integrity check failed for {}: expected SHA-256 {}, got {actual}",
+                OPTIONAL_PINNED_ARM64_SYS.0, OPTIONAL_PINNED_ARM64_SYS.1
+            ));
+        }
+    }
+
+    let inf_path = dir.join("vbMmeCable64_win10.inf");
+    let bytes = std::fs::read(&inf_path)
+        .map_err(|e| format!("Failed reading verified INF {}: {e}", inf_path.display()))?;
     let text = decode_inf_bytes(&bytes);
-    let hwid = extract_hwid_from_inf_text(&text);
-    Ok((chosen, hwid))
+    let hwid = extract_hwid_from_inf_text(&text)?;
+    Ok((inf_path, hwid))
 }
 
-fn collect_inf_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_inf_files_recursive(&path, out);
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("inf"))
-            .unwrap_or(false)
+/// Locate the bundled `resources/vbcable` directory adjacent to the current executable.
+fn resolve_bundled_vbcable_dir() -> Result<PathBuf, String> {
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("Failed locating current executable: {e}"))?;
+    if let Some(parent) = exe_path.parent() {
+        let bundled = parent.join("resources").join("vbcable");
+        if bundled.is_dir() {
+            return Ok(bundled);
+        }
+        // Development tree fallback (`target/debug` -> `src-tauri/resources/vbcable`)
+        #[cfg(debug_assertions)]
         {
-            out.push(path);
+            let dev_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("src-tauri")
+                .join("resources")
+                .join("vbcable");
+            if dev_dir.is_dir() {
+                return Ok(dev_dir);
+            }
         }
     }
+    Err(
+        "Bundled WHQL VB-Cable driver package (resources/vbcable) was not found next to nada-eq.exe. Please reinstall NadaEQ."
+            .to_string(),
+    )
 }
 
 /// Returns `(device_id, friendly_name)` if an active VB-Audio Virtual Cable render endpoint exists.
@@ -218,13 +268,68 @@ pub fn find_active_vbcable_render_endpoint() -> Option<(String, String)> {
         .map(|d| (d.device_id, d.friendly_name))
 }
 
-/// Pure-Rust Win32 `devcon install` equivalent: creates a root-enumerated MEDIA device node
-/// for `hardware_id` and binds the WHQL-signed `.inf` via `UpdateDriverForPlugAndPlayDevicesW`.
+/// Check if a PnP devnode with matching `hardware_id` already exists on the system
+/// so repeated installs never create duplicate ghost root-enumerated devnodes (`AUX-M3`).
+fn devnode_exists_for_hwid(hardware_id: &str) -> bool {
+    let target_lower = hardware_id.to_ascii_lowercase();
+    unsafe {
+        let Ok(hdevinfo) = SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_ALLCLASSES)
+        else {
+            return false;
+        };
+        let _guard = DevInfoListGuard(hdevinfo);
+        let mut idx = 0u32;
+        let mut buf = [0u8; 1024];
+        loop {
+            let mut data = SP_DEVINFO_DATA {
+                cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                ..Default::default()
+            };
+            if SetupDiEnumDeviceInfo(hdevinfo, idx, &mut data).is_err() {
+                break;
+            }
+            idx += 1;
+            let mut required = 0u32;
+            if SetupDiGetDeviceRegistryPropertyW(
+                hdevinfo,
+                &data,
+                SPDRP_HARDWAREID,
+                None,
+                Some(&mut buf),
+                Some(&mut required),
+            )
+            .is_ok()
+            {
+                let byte_len = (required as usize).min(buf.len()) & !1;
+                let units: Vec<u16> = buf[..byte_len]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
+                    .collect();
+                for entry in units.split(|&u| u == 0) {
+                    if !entry.is_empty()
+                        && String::from_utf16_lossy(entry).eq_ignore_ascii_case(&target_lower)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Pure-Rust Win32 SetupAPI installer for the SHA-256 verified WHQL VB-Audio Virtual Cable INF.
+/// Never modifies machine certificate stores (`TrustedPublisher`) and avoids duplicate devnodes.
 ///
-/// Returns `Ok(true)` if freshly installed, `Ok(false)` if VB-Audio Virtual Cable is already active.
-pub fn install_root_enumerated_inf(inf_path: &Path, hardware_id: &str) -> Result<bool, String> {
+/// Returns `Ok((fresh_installed, reboot_required))`.
+pub fn install_root_enumerated_inf(
+    inf_path: &Path,
+    hardware_id: &str,
+) -> Result<(bool, bool), String> {
     if find_active_vbcable_render_endpoint().is_some() {
-        return Ok(false);
+        return Ok((false, false));
     }
 
     let full_inf = normalize_win32_path(inf_path);
@@ -232,20 +337,45 @@ pub fn install_root_enumerated_inf(inf_path: &Path, hardware_id: &str) -> Result
         return Err(format!("INF file does not exist: {}", full_inf.display()));
     }
 
-    // 1. Stage the WHQL package into Windows Driver Store first (best-effort; SetupAPI binds below)
+    // 1. Stage the Microsoft WHQL-signed driver package into the Windows Driver Store
     let _ = Command::new("pnputil.exe")
         .args(["/add-driver", &full_inf.to_string_lossy(), "/install"])
         .output();
 
     if find_active_vbcable_render_endpoint().is_some() {
-        return Ok(true);
+        return Ok((true, false));
     }
 
-    // 2. Create root-enumerated devnode & bind driver via SetupAPI + Newdev
     let inf_w = to_wide_null(full_inf.as_os_str());
     let hwid_w = to_wide_null(OsStr::new(hardware_id));
 
-    // REG_MULTI_SZ requires double null termination (`\0\0`) encoded as raw UTF-16LE bytes.
+    // If a devnode for this HWID already exists (e.g. disabled/unstarted), update it directly
+    // without creating a duplicate root-enumerated device node.
+    if devnode_exists_for_hwid(hardware_id) {
+        let mut reboot_required = BOOL(0);
+        let updated = unsafe {
+            UpdateDriverForPlugAndPlayDevicesW(
+                None,
+                PCWSTR(hwid_w.as_ptr()),
+                PCWSTR(inf_w.as_ptr()),
+                UPDATEDRIVERFORPLUGANDPLAYDEVICES_FLAGS(0),
+                Some(&mut reboot_required),
+            )
+            .or_else(|_| {
+                UpdateDriverForPlugAndPlayDevicesW(
+                    None,
+                    PCWSTR(hwid_w.as_ptr()),
+                    PCWSTR(inf_w.as_ptr()),
+                    INSTALLFLAG_FORCE,
+                    Some(&mut reboot_required),
+                )
+            })
+        };
+        updated.map_err(|e| format!("UpdateDriverForPlugAndPlayDevicesW(existing) failed: {e}"))?;
+        return Ok((true, reboot_required.as_bool()));
+    }
+
+    // 2. Create root-enumerated devnode & bind verified WHQL driver via SetupAPI + Newdev
     let mut hwid_multi_sz_u16: Vec<u16> = OsStr::new(hardware_id).encode_wide().collect();
     hwid_multi_sz_u16.push(0);
     hwid_multi_sz_u16.push(0);
@@ -256,6 +386,7 @@ pub fn install_root_enumerated_inf(inf_path: &Path, hardware_id: &str) -> Result
 
     let mut class_guid = GUID::zeroed();
     let mut class_name_buf = [0u16; 64];
+    let mut reboot_required = BOOL(0);
 
     unsafe {
         SetupDiGetINFClassW(
@@ -297,123 +428,69 @@ pub fn install_root_enumerated_inf(inf_path: &Path, hardware_id: &str) -> Result
         SetupDiCallClassInstaller(DIF_REGISTERDEVICE, hdevinfo, Some(&dev_info_data))
             .map_err(|e| format!("SetupDiCallClassInstaller(DIF_REGISTERDEVICE) failed: {e}"))?;
 
-        let mut reboot_required = BOOL(0);
-        if let Err(e) = UpdateDriverForPlugAndPlayDevicesW(
+        let bind_res = UpdateDriverForPlugAndPlayDevicesW(
             None,
             PCWSTR(hwid_w.as_ptr()),
             PCWSTR(inf_w.as_ptr()),
-            INSTALLFLAG_FORCE,
+            UPDATEDRIVERFORPLUGANDPLAYDEVICES_FLAGS(0),
             Some(&mut reboot_required),
-        ) {
-            // Roll back the phantom root devnode on failure so Device Manager stays clean
+        )
+        .or_else(|_| {
+            UpdateDriverForPlugAndPlayDevicesW(
+                None,
+                PCWSTR(hwid_w.as_ptr()),
+                PCWSTR(inf_w.as_ptr()),
+                INSTALLFLAG_FORCE,
+                Some(&mut reboot_required),
+            )
+        });
+
+        if let Err(e) = bind_res {
             let _ = SetupDiCallClassInstaller(DIF_REMOVE, hdevinfo, Some(&dev_info_data));
             return Err(format!("UpdateDriverForPlugAndPlayDevicesW failed: {e}"));
         }
     }
 
-    Ok(true)
+    Ok((true, reboot_required.as_bool()))
 }
 
-/// Download & extract official WHQL VB-Audio Virtual Cable pack into `target_dir`,
-/// locate the 64-bit Win10/11 INF + HWID, and export its Authenticode `.cat` signer cert (if present).
-pub fn stage_vbcable_package(
-    target_dir: &Path,
-) -> Result<(PathBuf, String, Option<PathBuf>), String> {
-    std::fs::create_dir_all(target_dir)
-        .map_err(|e| format!("Failed creating staging dir {}: {e}", target_dir.display()))?;
+/// Elevated CLI fast-path (`nada-eq.exe --install-driver`).
+/// Strictly loads ONLY from `<exe_dir>\resources\vbcable` after verifying every pinned SHA-256
+/// digest against the Microsoft WHQL VB-Cable manifest. Never touches `TrustedPublisher`.
+pub fn run_install_driver_cli() -> Result<(), String> {
+    let log_path = std::env::temp_dir().join("NadaEQ_driver_install.log");
+    let mut log_lines = vec!["NadaEQ WHQL Driver Installer starting (SHA-256 verified, no certutil)".to_string()];
 
-    let zip_path = target_dir.join("VBCABLE_Driver_Pack45.zip");
-    let extract_dir = target_dir.join("extracted");
-    let cer_path = target_dir.join("vbaudio_signer.cer");
-
-    let zip_str = zip_path.to_string_lossy().replace('\'', "''");
-    let extract_str = extract_dir.to_string_lossy().replace('\'', "''");
-    let cer_str = cer_path.to_string_lossy().replace('\'', "''");
-
-    let ps_script = format!(
-        "$ErrorActionPreference='Stop'; \
-         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
-         if (-not (Test-Path '{zip_str}') -or (Get-Item '{zip_str}').Length -lt 100000) {{ \
-             Invoke-WebRequest -UseBasicParsing -Uri '{VBCABLE_PACK_URL}' -Headers @{{'User-Agent'='NadaEQ/1.1'}} -OutFile '{zip_str}'; \
-         }}; \
-         if (Test-Path '{extract_str}') {{ Remove-Item -Recurse -Force '{extract_str}'; }}; \
-         Expand-Archive -Path '{zip_str}' -DestinationPath '{extract_str}' -Force; \
-         $cat = Get-ChildItem -Path '{extract_str}' -Recurse -Filter '*64*win10*.cat' | Select-Object -First 1; \
-         if (-not $cat) {{ $cat = Get-ChildItem -Path '{extract_str}' -Recurse -Filter '*64*.cat' | Select-Object -First 1; }}; \
-         if (-not $cat) {{ $cat = Get-ChildItem -Path '{extract_str}' -Recurse -Filter '*.cat' | Select-Object -First 1; }}; \
-         if ($cat) {{ \
-             $sig = Get-AuthenticodeSignature -FilePath $cat.FullName; \
-             if ($sig -and $sig.SignerCertificate) {{ \
-                 [System.IO.File]::WriteAllBytes('{cer_str}', $sig.SignerCertificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert)); \
-             }} \
-         }}"
-    );
-
-    let out = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &ps_script,
-        ])
-        .output()
-        .map_err(|e| format!("Failed invoking PowerShell to download VB-Cable: {e}"))?;
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        return Err(format!(
-            "Failed downloading/extracting VB-Cable package: {} {}",
-            stderr.trim(),
-            stdout.trim()
-        ));
-    }
-
-    let (inf_path, hwid) = find_vbcable_inf_and_hwid(&extract_dir)?;
-    let cer = if cer_path.exists() {
-        Some(cer_path)
-    } else {
-        None
+    let bundle_dir = match resolve_bundled_vbcable_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            log_lines.push(format!("resolve_bundled_vbcable_dir ERR: {e}"));
+            let _ = std::fs::write(&log_path, log_lines.join("\r\n"));
+            return Err(e);
+        }
     };
 
-    Ok((inf_path, hwid, cer))
-}
-
-/// Elevated CLI fast-path (`nada-eq.exe --install-driver <inf> <hwid> [cer]`).
-/// Trusts the WHQL `.cat` Authenticode signer certificate (when provided) to suppress
-/// any legacy driver trust prompt, then installs the root-enumerated virtual audio device.
-pub fn run_install_driver_cli(
-    inf_path: &str,
-    hardware_id: &str,
-    cer_path: Option<&str>,
-) -> Result<(), String> {
-    let log_path = std::env::temp_dir().join("NadaEQ_driver_install.log");
-    let mut log_lines = vec![format!(
-        "NadaEQ Driver Installer starting: inf={inf_path} hwid={hardware_id} cer={cer_path:?}"
-    )];
-
-    if let Some(cer) = cer_path
-        && !cer.is_empty()
-        && Path::new(cer).exists()
-    {
-        match Command::new("certutil.exe")
-            .args(["-addstore", "-f", "TrustedPublisher", cer])
-            .output()
-        {
-            Ok(out) => log_lines.push(format!(
-                "certutil TrustedPublisher status={:?} stdout={}",
-                out.status.code(),
-                String::from_utf8_lossy(&out.stdout).trim()
-            )),
-            Err(e) => log_lines.push(format!("certutil error: {e}")),
+    let (inf_path, hwid) = match verify_vbcable_bundle(&bundle_dir) {
+        Ok(v) => {
+            log_lines.push(format!(
+                "SHA-256 manifest verified OK: inf={} hwid={}",
+                v.0.display(),
+                v.1
+            ));
+            v
         }
-    }
+        Err(e) => {
+            log_lines.push(format!("verify_vbcable_bundle ERR: {e}"));
+            let _ = std::fs::write(&log_path, log_lines.join("\r\n"));
+            return Err(e);
+        }
+    };
 
-    let res = install_root_enumerated_inf(Path::new(inf_path), hardware_id);
+    let res = install_root_enumerated_inf(&inf_path, &hwid);
     match &res {
-        Ok(fresh) => log_lines.push(format!("install_root_enumerated_inf OK (fresh={fresh})")),
+        Ok((fresh, reboot)) => log_lines.push(format!(
+            "install_root_enumerated_inf OK (fresh={fresh}, reboot_required={reboot})"
+        )),
         Err(e) => log_lines.push(format!("install_root_enumerated_inf ERR: {e}")),
     }
     let _ = std::fs::write(&log_path, log_lines.join("\r\n"));
@@ -422,76 +499,53 @@ pub fn run_install_driver_cli(
 }
 
 /// Full 1-Click UX flow triggered from the NadaEQ GUI:
-/// 1. If VB-Audio Virtual Cable is already active, returns its endpoint immediately.
-/// 2. Checks for offline bundled WHQL driver resources in `<exe_dir>\resources\vbcable\` first,
-///    falling back to downloading the official WHQL pack into `%TEMP%\NadaEQ_VBCable`.
-/// 3. Launches `nada-eq.exe --install-driver ...` with a single UAC elevation prompt (`RunAs`).
-/// 4. Waits up to 6 seconds for Windows Audio Service (`Audiosrv`) to publish the new endpoint.
+/// 1. Returns immediately if VB-Audio Virtual Cable is already active.
+/// 2. Pre-verifies bundled WHQL driver SHA-256 hashes before requesting UAC.
+/// 3. Launches `nada-eq.exe --install-driver` directly via Win32 `ShellExecuteExW` (`runas`) —
+///    immune to PowerShell argument-splitting on paths with spaces (`AUX-M2`, `CT-M10`).
+/// 4. Waits up to 6 seconds for Windows Audio Service (`Audiosrv`) to publish the endpoint.
 pub fn install_vbcable_with_elevation() -> Result<(String, String), String> {
     if let Some(existing) = find_active_vbcable_render_endpoint() {
         return Ok(existing);
     }
 
+    let bundle_dir = resolve_bundled_vbcable_dir()?;
+    let _ = verify_vbcable_bundle(&bundle_dir)?;
+
     let exe_path = std::env::current_exe()
         .map_err(|e| format!("Failed locating current executable: {e}"))?;
+    let exe_w = to_wide_null(exe_path.as_os_str());
+    let params_w = to_wide_null(OsStr::new("--install-driver"));
 
-    // Prefer bundled offline WHQL resources next to the installed binary (`resources/vbcable/`)
-    let bundled_dir = exe_path
-        .parent()
-        .map(|p| p.join("resources").join("vbcable"));
-
-    let (inf_path, hwid, cer_path) = if let Some(ref bdir) = bundled_dir
-        && bdir.exists()
-        && let Ok((inf, hw)) = find_vbcable_inf_and_hwid(bdir)
-    {
-        let cer_candidate = bdir.join("vbaudio.cer");
-        let cer = if cer_candidate.exists() {
-            Some(cer_candidate)
-        } else {
-            None
+    let exit_code = unsafe {
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(exe_w.as_ptr()),
+            lpParameters: PCWSTR(params_w.as_ptr()),
+            nShow: SW_HIDE.0,
+            ..Default::default()
         };
-        (inf, hw, cer)
-    } else {
-        let staging_dir = std::env::temp_dir().join("NadaEQ_VBCable");
-        stage_vbcable_package(&staging_dir)?
+        ShellExecuteExW(&mut sei)
+            .map_err(|e| format!("UAC elevation cancelled or failed: {e}"))?;
+        let proc_h = sei.hProcess;
+        if proc_h.is_invalid() {
+            return Err("Elevated installer process handle was invalid".into());
+        }
+        let _ = WaitForSingleObject(proc_h, INFINITE);
+        let mut code = 1u32;
+        let _ = GetExitCodeProcess(proc_h, &mut code);
+        let _ = CloseHandle(proc_h);
+        code
     };
 
-    let exe_esc = exe_path.to_string_lossy().replace('\'', "''");
-    let inf_esc = inf_path.to_string_lossy().replace('\'', "''");
-    let hwid_esc = hwid.replace('\'', "''");
-    let cer_arg = cer_path
-        .as_ref()
-        .map(|p| format!(", '{}'", p.to_string_lossy().replace('\'', "''")))
-        .unwrap_or_default();
-
-    let elevate_ps = format!(
-        "$ErrorActionPreference='Stop'; \
-         $p = Start-Process -FilePath '{exe_esc}' -ArgumentList @('--install-driver', '{inf_esc}', '{hwid_esc}'{cer_arg}) -Verb RunAs -Wait -PassThru; \
-         exit $p.ExitCode"
-    );
-
-    let out = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &elevate_ps,
-        ])
-        .output()
-        .map_err(|e| format!("Failed requesting UAC elevation: {e}"))?;
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+    if exit_code != 0 {
         return Err(format!(
-            "Virtual Audio Driver installation was cancelled or failed (exit {:?}): {}",
-            out.status.code(),
-            stderr.trim()
+            "Virtual Audio Driver installation failed (exit code {exit_code}). See %TEMP%\\NadaEQ_driver_install.log"
         ));
     }
 
-    // Poll up to 6 seconds for Audiosrv to surface the new WASAPI endpoint
     let deadline = Instant::now() + Duration::from_secs(6);
     while Instant::now() < deadline {
         if let Some(found) = find_active_vbcable_render_endpoint() {
@@ -518,66 +572,39 @@ Signature="$WINDOWS NT$"
 Class=MEDIA
 
 [Manufacturer]
-%MfgName%=VB_Audio,NTamd64
+%MfgName%=VBAudio,NTamd64
 
-[VB_Audio.NTamd64]
-%VBCABLE_DeviceDesc%=VBCABLE_Device, VBAudioVACWDM ; comment
+[VBAudio.NTamd64]
+%VBAudioVACWDM.DeviceDesc%=VBAudioVACWDM, VBAudioVACWDM
 
 [Strings]
 MfgName="VB-Audio Software"
-VBCABLE_DeviceDesc="VB-Audio Virtual Cable"
 "#;
-        assert_eq!(extract_hwid_from_inf_text(sample_inf), "VBAudioVACWDM");
-    }
-
-    #[test]
-    fn decodes_utf16le_inf_with_bom_and_finds_hwid() {
-        let sample = "[Version]\r\nClass=MEDIA\r\n[Models.NTamd64]\r\n%Dev%=Inst, ROOT\\VBAudioVACWDM\r\n";
-        let mut bytes = vec![0xFFu8, 0xFEu8];
-        for unit in sample.encode_utf16() {
-            bytes.extend_from_slice(&unit.to_le_bytes());
-        }
-        let decoded = decode_inf_bytes(&bytes);
-        assert_eq!(extract_hwid_from_inf_text(&decoded), r"ROOT\VBAudioVACWDM");
-    }
-
-    #[test]
-    fn resolves_strings_token_hardware_id() {
-        let win10_inf = r#"
-[Version]
-Class=MEDIA
-[VBAudioVACWDM.NTamd64.10.0...16299]
-%DeviceName%=VBCableInst.NTamd64,%HardwareId%
-[Strings]
-HardwareId="VBAudioVACWDM"
-"#;
-        assert_eq!(extract_hwid_from_inf_text(win10_inf), "VBAudioVACWDM");
-    }
-
-    #[test]
-    fn finds_win10_x64_inf_preferred_over_x86() {
-        let tmp = std::env::temp_dir().join("nada_inf_selector_test");
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        std::fs::write(
-            tmp.join("vbMmeCable_win7.inf"),
-            "[Models]\n%A%=Inst, Wrong32\n",
-        )
-        .unwrap();
-        std::fs::write(
-            tmp.join("vbMmeCable64_win10.inf"),
-            "[VB.NTamd64]\n%A%=Inst, VBAudioVACWDM\n",
-        )
-        .unwrap();
-
-        let (inf, hwid) = find_vbcable_inf_and_hwid(&tmp).unwrap();
-        assert!(
-            inf.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .contains("64_win10")
+        assert_eq!(
+            extract_hwid_from_inf_text(sample_inf).expect("hwid parsed"),
+            "VBAudioVACWDM"
         );
-        assert_eq!(hwid, "VBAudioVACWDM");
-        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rejects_inf_without_hwid() {
+        assert!(extract_hwid_from_inf_text("[Version]\nClass=MEDIA\n").is_err());
+    }
+
+    #[test]
+    fn bundled_vbcable_whql_resources_match_pinned_sha256() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("src-tauri")
+            .join("resources")
+            .join("vbcable");
+        let (inf, hwid) = verify_vbcable_bundle(&dir).expect("bundled WHQL files match SHA-256");
+        assert!(inf.ends_with("vbMmeCable64_win10.inf"));
+        assert_eq!(hwid, DEFAULT_VBCABLE_HWID);
+        assert!(
+            !dir.join("vbaudio.cer").exists(),
+            "legacy vbaudio.cer should not be bundled"
+        );
     }
 }

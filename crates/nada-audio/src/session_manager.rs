@@ -30,6 +30,8 @@ pub struct SessionScanner {
     sys: Option<System>,
     self_pid: u32,
     last_audible: HashMap<String, Instant>,
+    /// Saved baseline `(orig_volume, orig_muted)` per PID before PassiveMonitor touches Windows Mixer (`AUX-M7`)
+    os_baselines: HashMap<u32, (f32, bool)>,
 }
 
 impl Default for SessionScanner {
@@ -45,6 +47,7 @@ impl SessionScanner {
             sys: System::new_with_specifics(refresh).ok(),
             self_pid: std::process::id(),
             last_audible: HashMap::new(),
+            os_baselines: HashMap::new(),
         }
     }
 
@@ -229,19 +232,30 @@ impl SessionScanner {
         Some(exe_name)
     }
 
-    /// Sync per-app Volume (0..=1.0) and Mute/Solo directly to Windows WASAPI `ISimpleAudioVolume`
-    /// when in `PassiveMonitor` mode (or restore unity `1.0` / unmuted when entering `ActiveVirtualSink`
-    /// so unattenuated audio enters NadaEQ's isolated per-app DSP strips before Master).
+    /// Check whether an executable name currently has at least one running process (`AUX-M8`).
+    pub fn is_exe_running(&self, exe_lower: &str) -> bool {
+        let Some(ref sys) = self.sys else {
+            return false;
+        };
+        sys.processes()
+            .values()
+            .any(|p| p.name().to_string_lossy().eq_ignore_ascii_case(exe_lower))
+    }
+
+    /// Sync per-app Volume (0..=1.0) and Mute/Solo to Windows WASAPI `ISimpleAudioVolume`
+    /// in `PassiveMonitor` while recording each PID's original baseline (`AUX-M7`), restoring
+    /// baselines when rules/solo clear or unity when entering `ActiveVirtualSink`.
     pub fn sync_os_session_volumes(
-        &self,
+        &mut self,
         app_rules: &HashMap<String, AppRule>,
         restore_unity: bool,
     ) {
-        if app_rules.is_empty() && !restore_unity {
+        if app_rules.is_empty() && !restore_unity && self.os_baselines.is_empty() {
             return;
         }
         let _ = wasapi::initialize_mta();
         let any_solo = !restore_unity && app_rules.values().any(|r| r.solo);
+        let mut seen_pids = std::collections::HashSet::new();
 
         unsafe {
             let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
@@ -273,6 +287,7 @@ impl SessionScanner {
                     if pid == 0 || pid == self.self_pid {
                         continue;
                     }
+                    seen_pids.insert(pid);
                     let Some(exe) = self.resolve_process_exe(pid) else {
                         continue;
                     };
@@ -285,11 +300,21 @@ impl SessionScanner {
                     };
 
                     if restore_unity {
-                        if app_rules.contains_key(&key) {
+                        if self.os_baselines.remove(&pid).is_some() || app_rules.contains_key(&key)
+                        {
                             let _ = vol_ctrl.SetMasterVolume(1.0, std::ptr::null());
                             let _ = vol_ctrl.SetMute(false, std::ptr::null());
                         }
-                    } else if let Some(rule) = app_rules.get(&key) {
+                        continue;
+                    }
+
+                    if let Some(rule) = app_rules.get(&key) {
+                        if !self.os_baselines.contains_key(&pid)
+                            && let (Ok(cv), Ok(cm)) =
+                                (vol_ctrl.GetMasterVolume(), vol_ctrl.GetMute())
+                        {
+                            self.os_baselines.insert(pid, (cv, cm.as_bool()));
+                        }
                         let target_vol = rule.volume.clamp(0.0, 1.0);
                         let target_mute = rule.muted || (any_solo && !rule.solo);
                         if let Ok(cur_vol) = vol_ctrl.GetMasterVolume()
@@ -302,10 +327,28 @@ impl SessionScanner {
                         {
                             let _ = vol_ctrl.SetMute(target_mute, std::ptr::null());
                         }
+                    } else if any_solo {
+                        // Solo must mute unruled sessions too, preserving their original baseline (`AUX-M7`)
+                        if !self.os_baselines.contains_key(&pid)
+                            && let (Ok(cv), Ok(cm)) =
+                                (vol_ctrl.GetMasterVolume(), vol_ctrl.GetMute())
+                        {
+                            self.os_baselines.insert(pid, (cv, cm.as_bool()));
+                        }
+                        if let Ok(cur_mute) = vol_ctrl.GetMute()
+                            && !cur_mute.as_bool()
+                        {
+                            let _ = vol_ctrl.SetMute(true, std::ptr::null());
+                        }
+                    } else if let Some((orig_v, orig_m)) = self.os_baselines.remove(&pid) {
+                        // Rule was removed or Solo turned off -> restore original OS mixer baseline!
+                        let _ = vol_ctrl.SetMasterVolume(orig_v.clamp(0.0, 1.0), std::ptr::null());
+                        let _ = vol_ctrl.SetMute(orig_m, std::ptr::null());
                     }
                 }
             }
         }
+        self.os_baselines.retain(|pid, _| seen_pids.contains(pid));
     }
 
     /// Walk up the parent chain while the parent has the exact same executable name

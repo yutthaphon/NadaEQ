@@ -2053,7 +2053,7 @@ dependencies = [
 
 [[package]]
 name = "nada-audio"
-version = "1.2.4"
+version = "1.3.0"
 dependencies = [
  "log",
  "nada-core",
@@ -2071,30 +2071,29 @@ dependencies = [
 
 [[package]]
 name = "nada-core"
-version = "1.2.4"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "windows",
 ]
 
 [[package]]
 name = "nada-dsp"
-version = "1.2.4"
+version = "1.3.0"
 dependencies = [
  "hound",
- "log",
  "nada-core",
  "nnnoiseless",
  "realfft",
- "rtrb",
  "rubato",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "nada-eq"
-version = "1.2.4"
+version = "1.3.0"
 dependencies = [
  "log",
  "nada-audio",

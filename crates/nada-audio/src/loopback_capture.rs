@@ -1,4 +1,5 @@
 use crate::resampler_mixer::{AdaptiveStereoResampler, SmoothCrossfade};
+use crate::rt_thread::{PreparedDeviceAssets, RtAudioThreadGuard, VersionedSlot};
 use crate::system_volume::SharedSystemVolume;
 use nada_core::{AppRule, AutoEqRealtimeConfig, DeviceProfile, MicChainConfig, ResamplerQuality};
 use nada_dsp::{ChannelStripPipeline, DeviceMasterPipeline, MicProcessor, UnmaskingBus};
@@ -12,7 +13,22 @@ use std::time::Duration;
 use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 
 pub const INTERNAL_SAMPLE_RATE: u32 = 48_000;
-const RING_CAPACITY_SAMPLES: usize = 48_000 * 2; // 0.5 sec stereo safety ring
+const RING_CAPACITY_SAMPLES: usize = 48_000 * 4; // 1.0 sec stereo safety ring for bursty Bluetooth A2DP
+const MIC_MAX_DEQUE_BYTES: usize = 480 * 4 * 6; // 60 ms max mic capture backlog cap (`ENG-M3`)
+
+/// Fast contiguous LE-f32 decode from a WASAPI byte deque (`ENG-L1`: avoids 4x pop_front per sample).
+fn decode_f32_from_deque(deque: &mut VecDeque<u8>, count: usize, out: &mut Vec<f32>) {
+    let byte_count = count * 4;
+    if deque.len() < byte_count {
+        return;
+    }
+    let slice = deque.make_contiguous();
+    out.clear();
+    for chunk in slice[..byte_count].as_chunks::<4>().0 {
+        out.push(f32::from_le_bytes(*chunk));
+    }
+    deque.drain(..byte_count);
+}
 
 /// Handle to a running capture worker (either per-app process loopback or endpoint loopback).
 pub struct CaptureStreamWorker {
@@ -22,7 +38,7 @@ pub struct CaptureStreamWorker {
     pub consumer: Consumer<f32>,
     pub peak_bits: Arc<AtomicU32>,
     pub duck_bits: Arc<AtomicU32>,
-    pub target_rule: Arc<Mutex<AppRule>>,
+    pub target_rule: Arc<VersionedSlot<AppRule>>,
 }
 
 impl CaptureStreamWorker {
@@ -42,13 +58,14 @@ impl CaptureStreamWorker {
         let peak_clone = Arc::clone(&peak_bits);
         let duck_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let duck_clone = Arc::clone(&duck_bits);
-        let shared_rule = Arc::new(Mutex::new(rule.clone()));
+        let shared_rule = Arc::new(VersionedSlot::new(rule.clone()));
         let rule_clone = Arc::clone(&shared_rule);
 
         let join = thread::Builder::new()
             .name(format!("nada-cap-pid-{root_pid}"))
             .spawn(move || {
                 let _ = wasapi::initialize_mta();
+                let _mmcss = RtAudioThreadGuard::enter_pro_audio();
                 let mut pipeline =
                     ChannelStripPipeline::new(INTERNAL_SAMPLE_RATE as f32, rule, Some(unmasking_bus));
                 let mut attempts = 0u32;
@@ -90,8 +107,7 @@ impl CaptureStreamWorker {
         }
     }
 
-    /// Start a passive system endpoint loopback capture (used in safe `PassiveMonitor` mode
-    /// or as fallback stream on a device).
+    /// Start a passive system endpoint loopback capture (used in safe `PassiveMonitor` mode).
     pub fn spawn_endpoint_loopback(device_id: Option<String>) -> Self {
         let (mut producer, consumer) = RingBuffer::<f32>::new(RING_CAPACITY_SAMPLES);
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -101,12 +117,13 @@ impl CaptureStreamWorker {
         let peak_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let peak_clone = Arc::clone(&peak_bits);
         let duck_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
-        let shared_rule = Arc::new(Mutex::new(AppRule::new("system", "System Mix")));
+        let shared_rule = Arc::new(VersionedSlot::new(AppRule::new("system", "System Mix")));
 
         let join = thread::Builder::new()
             .name("nada-cap-endpoint".into())
             .spawn(move || {
                 let _ = wasapi::initialize_mta();
+                let _mmcss = RtAudioThreadGuard::enter_pro_audio();
                 let mut attempts = 0u32;
                 while !stop_clone.load(Ordering::Relaxed) {
                     match run_endpoint_loopback_loop(
@@ -164,15 +181,21 @@ fn run_process_loopback_loop(
     stop: &AtomicBool,
     producer: &mut Producer<f32>,
     pipeline: &mut ChannelStripPipeline,
-    shared_rule: &Mutex<AppRule>,
+    shared_rule: &VersionedSlot<AppRule>,
     peak_bits: &AtomicU32,
     duck_bits: &AtomicU32,
 ) -> Result<(), String> {
-    let desired = WaveFormat::new(32, 32, SampleType::Float, INTERNAL_SAMPLE_RATE as usize, 2, None);
+    let desired = WaveFormat::new(
+        32,
+        32,
+        SampleType::Float,
+        INTERNAL_SAMPLE_RATE as usize,
+        2,
+        None,
+    );
     let mut audio_client = AudioClient::new_application_loopback_client(root_pid, true)
         .map_err(|e| format!("new_application_loopback_client({root_pid}): {e}"))?;
 
-    // CRITICAL: buffer_duration_hns MUST be 0 for Windows process loopback
     let mode = StreamMode::EventsShared {
         autoconvert: true,
         buffer_duration_hns: 0,
@@ -194,14 +217,14 @@ fn run_process_loopback_loop(
 
     let mut raw_deque: VecDeque<u8> = VecDeque::with_capacity(480 * 8 * 8);
     let mut f32_buf: Vec<f32> = Vec::with_capacity(4096);
+    let mut rule_rev = shared_rule.current_rev();
 
     while !stop.load(Ordering::Relaxed) {
-        // Non-blocking try_lock to pick up rule updates without ever blocking audio thread
-        if let Some(guard) = shared_rule.try_lock() {
-            pipeline.update_rule(guard.clone());
+        // Lock-free steady-state check (`ENG-H1`): only apply rule when revision advances!
+        if let Some(rule_arc) = shared_rule.get_if_newer(&mut rule_rev) {
+            pipeline.update_rule((*rule_arc).clone());
         }
 
-        // Drain ALL queued WASAPI packets per wakeup (prevents Bluetooth burst lag/accumulation)
         loop {
             match capture_client.get_next_packet_size() {
                 Ok(Some(frames)) if frames > 0 => {
@@ -214,17 +237,9 @@ fn run_process_loopback_loop(
             }
         }
 
-        let avail_floats = raw_deque.len() / 4;
-        let even_floats = avail_floats & !1; // stereo pairs
+        let even_floats = (raw_deque.len() / 4) & !1;
         if even_floats > 0 {
-            f32_buf.clear();
-            for _ in 0..even_floats {
-                let b0 = raw_deque.pop_front().unwrap_or(0);
-                let b1 = raw_deque.pop_front().unwrap_or(0);
-                let b2 = raw_deque.pop_front().unwrap_or(0);
-                let b3 = raw_deque.pop_front().unwrap_or(0);
-                f32_buf.push(f32::from_le_bytes([b0, b1, b2, b3]));
-            }
+            decode_f32_from_deque(&mut raw_deque, even_floats, &mut f32_buf);
             pipeline.process_interleaved_stereo(&mut f32_buf);
             duck_bits.store(pipeline.max_unmask_duck_db().to_bits(), Ordering::Relaxed);
 
@@ -262,14 +277,20 @@ fn run_endpoint_loopback_loop(
     let mut audio_client = device
         .get_iaudioclient()
         .map_err(|e| format!("get_iaudioclient: {e}"))?;
-    let desired = WaveFormat::new(32, 32, SampleType::Float, INTERNAL_SAMPLE_RATE as usize, 2, None);
+    let desired = WaveFormat::new(
+        32,
+        32,
+        SampleType::Float,
+        INTERNAL_SAMPLE_RATE as usize,
+        2,
+        None,
+    );
     let (def_time, _min_time) = audio_client.get_device_period().unwrap_or((100_000, 100_000));
     let mode = StreamMode::EventsShared {
         autoconvert: true,
         buffer_duration_hns: def_time,
     };
 
-    // Direction::Capture on a Render device automatically enables WASAPI Loopback!
     audio_client
         .initialize_client(&desired, Direction::Capture, mode, None)
         .map_err(|e| format!("initialize_client loopback: {e}"))?;
@@ -285,6 +306,7 @@ fn run_endpoint_loopback_loop(
         .map_err(|e| format!("start_stream: {e}"))?;
 
     let mut raw_deque: VecDeque<u8> = VecDeque::with_capacity(480 * 8 * 8);
+    let mut f32_buf: Vec<f32> = Vec::with_capacity(4096);
 
     while !stop.load(Ordering::Relaxed) {
         loop {
@@ -300,13 +322,9 @@ fn run_endpoint_loopback_loop(
         }
         let even_floats = (raw_deque.len() / 4) & !1;
         if even_floats > 0 {
+            decode_f32_from_deque(&mut raw_deque, even_floats, &mut f32_buf);
             let mut peak = 0.0f32;
-            for _ in 0..even_floats {
-                let b0 = raw_deque.pop_front().unwrap_or(0);
-                let b1 = raw_deque.pop_front().unwrap_or(0);
-                let b2 = raw_deque.pop_front().unwrap_or(0);
-                let b3 = raw_deque.pop_front().unwrap_or(0);
-                let s = f32::from_le_bytes([b0, b1, b2, b3]);
+            for &s in &f32_buf {
                 peak = peak.max(s.abs());
                 let _ = producer.push(s);
             }
@@ -320,16 +338,17 @@ fn run_endpoint_loopback_loop(
 }
 
 /// Physical Hardware Output Render Worker: pulls mixed stereo audio via `rtrb`, applies
-/// per-device `DeviceMasterPipeline` (Master EQ + Comfort + Delay Sync + Convolution + Limiter),
-/// runs adaptive `rubato 5.1` clock-drift resampling + 40ms Raised-Cosine fade-in, and renders via WASAPI.
+/// revision-gated `DeviceMasterPipeline` (zero steady-state cloning/I/O/reconfiguration),
+/// runs adaptive `rubato 5.1` clock-drift resampling + 40 ms Raised-Cosine fade-in, and renders via WASAPI.
 pub struct OutputRenderWorker {
     pub device_id: String,
     stop_flag: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
     pub producer: Producer<f32>,
-    pub profile: Arc<Mutex<DeviceProfile>>,
+    pub profile: Arc<VersionedSlot<DeviceProfile>>,
     pub global_bypass: Arc<AtomicBool>,
-    pub master_autoeq: Arc<Mutex<AutoEqRealtimeConfig>>,
+    pub master_autoeq: Arc<VersionedSlot<AutoEqRealtimeConfig>>,
+    pub prepared_assets: Arc<VersionedSlot<PreparedDeviceAssets>>,
     pub failed_flag: Arc<AtomicBool>,
     pub exclusive_active: Arc<AtomicBool>,
     pub requested_exclusive: bool,
@@ -343,11 +362,13 @@ pub struct OutputRenderWorker {
 }
 
 impl OutputRenderWorker {
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         device_id: String,
         profile: DeviceProfile,
         global_bypass: Arc<AtomicBool>,
-        master_autoeq: Arc<Mutex<AutoEqRealtimeConfig>>,
+        master_autoeq: Arc<VersionedSlot<AutoEqRealtimeConfig>>,
+        prepared_assets: Arc<VersionedSlot<PreparedDeviceAssets>>,
         resampler_quality: ResamplerQuality,
         shared_sys_vol: Arc<SharedSystemVolume>,
     ) -> Self {
@@ -363,10 +384,11 @@ impl OutputRenderWorker {
         let apply_dsp_clone = Arc::clone(&apply_sys_vol_in_dsp);
         let endpoint_self_muted = Arc::new(AtomicBool::new(false));
         let self_muted_clone = Arc::clone(&endpoint_self_muted);
-        let shared_profile = Arc::new(Mutex::new(profile.clone()));
+        let shared_profile = Arc::new(VersionedSlot::new(profile.clone()));
         let prof_clone = Arc::clone(&shared_profile);
         let bypass_clone = Arc::clone(&global_bypass);
         let autoeq_clone = Arc::clone(&master_autoeq);
+        let assets_clone = Arc::clone(&prepared_assets);
         let live_lufs_bits = Arc::new(AtomicU32::new((-70.0f32).to_bits()));
         let lufs_clone = Arc::clone(&live_lufs_bits);
         let live_freeze = Arc::new(AtomicBool::new(false));
@@ -381,6 +403,7 @@ impl OutputRenderWorker {
             .name("nada-render-out".into())
             .spawn(move || {
                 let _ = wasapi::initialize_mta();
+                let _mmcss = RtAudioThreadGuard::enter_pro_audio();
                 let mut master = DeviceMasterPipeline::new(INTERNAL_SAMPLE_RATE as f32, profile);
                 if let Err(e) = run_render_loop(
                     &dev_id_clone,
@@ -390,6 +413,7 @@ impl OutputRenderWorker {
                     &prof_clone,
                     &bypass_clone,
                     &autoeq_clone,
+                    &assets_clone,
                     &shared_sys_vol,
                     &apply_dsp_clone,
                     &self_muted_clone,
@@ -415,6 +439,7 @@ impl OutputRenderWorker {
             profile: shared_profile,
             global_bypass,
             master_autoeq,
+            prepared_assets,
             failed_flag,
             exclusive_active,
             requested_exclusive,
@@ -457,15 +482,36 @@ enum OutputSampleFormat {
     Int16Pcm,
 }
 
+fn is_likely_wireless_or_bursty(friendly_name_lower: &str, def_time_hns: i64) -> bool {
+    if def_time_hns >= 150_000 {
+        return true;
+    }
+    if friendly_name_lower.contains("bluetooth")
+        || friendly_name_lower.contains("buds")
+        || friendly_name_lower.contains("airpods")
+        || friendly_name_lower.contains("wireless")
+        || friendly_name_lower.contains("bth")
+    {
+        return true;
+    }
+    // Windows Bluetooth A2DP endpoints commonly appear as "Headphones (<BT Brand>)",
+    // while wired jacks usually include "Realtek", "High Definition Audio", or "USB" (`ENG-L3`).
+    friendly_name_lower.starts_with("headphones (")
+        && !friendly_name_lower.contains("realtek")
+        && !friendly_name_lower.contains("high definition audio")
+        && !friendly_name_lower.contains("usb")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_render_loop(
     device_id: &str,
     stop: &AtomicBool,
     mut consumer: Consumer<f32>,
     master: &mut DeviceMasterPipeline,
-    shared_profile: &Mutex<DeviceProfile>,
+    shared_profile: &VersionedSlot<DeviceProfile>,
     global_bypass: &AtomicBool,
-    master_autoeq: &Mutex<AutoEqRealtimeConfig>,
+    master_autoeq: &VersionedSlot<AutoEqRealtimeConfig>,
+    prepared_assets: &VersionedSlot<PreparedDeviceAssets>,
     shared_sys_vol: &SharedSystemVolume,
     apply_sys_vol_in_dsp: &AtomicBool,
     endpoint_self_muted: &AtomicBool,
@@ -490,14 +536,14 @@ fn run_render_loop(
         .get_mixformat()
         .ok()
         .map(|wf| wf.get_samplespersec())
-        .unwrap_or(INTERNAL_SAMPLE_RATE);
+        .unwrap_or(INTERNAL_SAMPLE_RATE)
+        .clamp(16_000, 192_000);
 
     let mut output_rate = INTERNAL_SAMPLE_RATE;
     let mut out_fmt = OutputSampleFormat::Float32;
     let mut bytes_per_frame = 8usize;
     let mut initialized_exclusive = false;
 
-    // Try WASAPI Hardware Exclusive Mode if enabled (bypasses Windows Mixer & APOs)
     if requested_exclusive {
         let candidates = [
             (
@@ -537,7 +583,6 @@ fn run_render_loop(
                     initialized_exclusive = true;
                     break;
                 }
-                // Recreate AudioClient after a failed initialize attempt
                 if let Ok(fresh) = device.get_iaudioclient() {
                     audio_client = fresh;
                 }
@@ -548,21 +593,41 @@ fn run_render_loop(
     exclusive_active.store(initialized_exclusive, Ordering::Relaxed);
     apply_sys_vol_in_dsp.store(initialized_exclusive, Ordering::Relaxed);
 
-    // Graceful fallback to Shared Mode if Exclusive wasn't requested or DAC rejected Exclusive lock
     if !initialized_exclusive {
-        let desired = WaveFormat::new(32, 32, SampleType::Float, INTERNAL_SAMPLE_RATE as usize, 2, None);
+        let shared_buf_hns = (def_time.saturating_mul(8)).clamp(800_000, 1_200_000);
         let mode = StreamMode::EventsShared {
             autoconvert: true,
-            buffer_duration_hns: def_time,
+            buffer_duration_hns: shared_buf_hns,
         };
-        audio_client
-            .initialize_client(&desired, Direction::Render, mode, None)
-            .map_err(|e| format!("initialize_client render: {e}"))?;
-        output_rate = INTERNAL_SAMPLE_RATE;
+        let desired_native =
+            WaveFormat::new(32, 32, SampleType::Float, native_sr as usize, 2, None);
+        if audio_client
+            .initialize_client(&desired_native, Direction::Render, mode, None)
+            .is_ok()
+        {
+            output_rate = native_sr;
+        } else {
+            audio_client = device
+                .get_iaudioclient()
+                .map_err(|e| format!("re-get_iaudioclient: {e}"))?;
+            let desired_48k = WaveFormat::new(
+                32,
+                32,
+                SampleType::Float,
+                INTERNAL_SAMPLE_RATE as usize,
+                2,
+                None,
+            );
+            audio_client
+                .initialize_client(&desired_48k, Direction::Render, mode, None)
+                .map_err(|e| format!("initialize_client render: {e}"))?;
+            output_rate = INTERNAL_SAMPLE_RATE;
+        }
         out_fmt = OutputSampleFormat::Float32;
         bytes_per_frame = 8;
     }
 
+    let buffer_capacity_frames = audio_client.get_buffer_size().unwrap_or(4800) as usize;
     let h_event = audio_client
         .set_get_eventhandle()
         .map_err(|e| format!("set_get_eventhandle: {e}"))?;
@@ -570,11 +635,9 @@ fn run_render_loop(
         .get_audiorenderclient()
         .map_err(|e| format!("get_audiorenderclient: {e}"))?;
 
-    // 40ms click-free Raised-Cosine fade-in when connecting/reconnecting
     let mut crossfade = SmoothCrossfade::new(output_rate, 40.0);
     crossfade.trigger_fade_in();
 
-    // Adaptive rubato 5.1 resampler (128-frame = 2.67ms granularity for tight low-jitter A2DP/DAC sync)
     const RESAMP_CHUNK_FRAMES: usize = 128;
     let mut resampler = AdaptiveStereoResampler::new_with_quality(
         INTERNAL_SAMPLE_RATE,
@@ -583,133 +646,222 @@ fn run_render_loop(
         resampler_quality,
     )?;
     let mut resamp_in = vec![0.0f32; RESAMP_CHUNK_FRAMES * 2];
-    let mut out_fifo: VecDeque<f32> = VecDeque::with_capacity(8192);
-    let mut work: Vec<f32> = Vec::with_capacity(4096);
-    let mut byte_buf: Vec<u8> = Vec::with_capacity(8192 * 4);
+    let mut out_fifo: VecDeque<f32> = VecDeque::with_capacity(16_384);
+    let mut work: Vec<f32> = Vec::with_capacity(8192);
+    let mut byte_buf: Vec<u8> = Vec::with_capacity(16_384 * 4);
     let mut dither_rng: u32 = 0x51A7_9D31;
 
-    // Pre-roll 20ms jitter cushion before unmuting so Bluetooth A2DP never clicks/starves on startup
-    let preroll_floats = ((output_rate as usize) / 50).max(480) * 2; // 20 ms stereo
-    let reprime_empty_limit = (output_rate as usize / 20).max(1024); // 50 ms true silence
+    let lower_name = shared_profile.snapshot().friendly_name.to_ascii_lowercase();
+    let target_cushion_ms = if is_likely_wireless_or_bursty(&lower_name, def_time) {
+        65
+    } else {
+        35
+    };
+    let target_cushion_frames = ((output_rate as usize * target_cushion_ms) / 1000).max(960);
+    let preroll_floats = target_cushion_frames * 2;
+    let low_water_frames = (output_rate as usize / 100).max(240);
+    let reprime_empty_limit = (output_rate as usize / 12).max(1920);
     let mut priming = true;
     let mut empty_frames_since_audio: usize = 0;
     let mut last_l = 0.0f32;
     let mut last_r = 0.0f32;
 
-    // Pre-fill initial silence to prime stream cleanly
-    let init_frames = audio_client.get_available_space_in_frames().unwrap_or(480) as usize;
-    byte_buf.resize(init_frames * bytes_per_frame, 0);
-    let _ = render_client.write_to_device(&byte_buf, None);
+    let mut prof_rev = 0u64;
+    let mut aeq_rev = 0u64;
+    let mut assets_rev = 0u64;
+
+    let init_avail = audio_client.get_available_space_in_frames().unwrap_or(480) as usize;
+    let init_frames = if initialized_exclusive {
+        init_avail
+    } else {
+        ((output_rate as usize) / 50).min(init_avail)
+    };
+    if init_frames > 0 {
+        byte_buf.resize(init_frames * bytes_per_frame, 0);
+        let _ = render_client.write_to_device(&byte_buf, None);
+    }
     audio_client
         .start_stream()
         .map_err(|e| format!("start_stream: {e}"))?;
 
     while !stop.load(Ordering::Relaxed) {
-        if let Some(guard) = shared_profile.try_lock() {
-            master.update_profile(guard.clone());
+        // Revision-gated zero-clone updates (`ENG-H1`, `DSP-H1`): ZERO lock/clone/filter-redesign in steady state!
+        if let Some(prof) = shared_profile.get_if_newer(&mut prof_rev) {
+            master.update_profile_rt(&prof);
         }
+        if let Some(assets) = prepared_assets.get_if_newer(&mut assets_rev) {
+            master.install_prepared_assets(
+                assets.conv_key.clone(),
+                assets.conv_ir.clone(),
+                assets.hrtf_path.clone(),
+                assets.hrtf_ir.clone(),
+                assets.fir_ir.as_ref(),
+            );
+        }
+        if let Some(aeq) = master_autoeq.get_if_newer(&mut aeq_rev) {
+            master.update_master_autoeq((*aeq).clone());
+        }
+
         master.set_global_bypass(global_bypass.load(Ordering::Relaxed));
         let sys_vol = shared_sys_vol.volume();
         let sys_muted = shared_sys_vol.is_muted() || endpoint_self_muted.load(Ordering::Relaxed);
         let apply_in_dsp = apply_sys_vol_in_dsp.load(Ordering::Relaxed);
         master.update_system_volume(sys_vol, sys_muted, apply_in_dsp);
-        if let Some(guard) = master_autoeq.try_lock() {
-            master.update_master_autoeq(guard.clone());
-        }
 
-        // Pull chunks through adaptive resampler
-        let avail_frames = consumer.slots() / 2;
-        resampler.update_drift_control(avail_frames + out_fifo.len() / 2, 1200); // target ~25ms total cushion
-        while consumer.slots() >= RESAMP_CHUNK_FRAMES * 2 && out_fifo.len() < 8192 {
+        let queued_wasapi_frames = audio_client
+            .get_current_padding()
+            .map_err(|e| format!("get_current_padding: {e}"))? as usize;
+        let space_frames = buffer_capacity_frames.saturating_sub(queued_wasapi_frames);
+
+        let in_frames_48k = consumer.slots() / 2;
+        let in_frames_scaled = ((in_frames_48k as f64)
+            * (output_rate as f64 / INTERNAL_SAMPLE_RATE as f64)) as usize;
+        let total_buffered_frames = in_frames_scaled + (out_fifo.len() / 2) + queued_wasapi_frames;
+        if !priming {
+            resampler.update_drift_control(total_buffered_frames, target_cushion_frames);
+        }
+        while consumer.slots() >= RESAMP_CHUNK_FRAMES * 2 && out_fifo.len() < 24_576 {
             for s in resamp_in.iter_mut() {
                 *s = consumer.pop().unwrap_or(0.0);
             }
-            // Apply Master DSP at internal 48kHz before upsampling to high-rate DAC (96/192kHz)
             master.process_interleaved_stereo(&mut resamp_in);
             if let Ok(resampled) = resampler.process_chunk(&resamp_in) {
                 out_fifo.extend(resampled.iter().copied());
             }
         }
 
-        let space_frames = audio_client
-            .get_available_space_in_frames()
-            .map_err(|e| format!("get_available_space: {e}"))? as usize;
+        let mut frames_to_write = 0usize;
 
         if space_frames > 0 {
-            let needed_floats = space_frames * 2;
-            work.resize(needed_floats, 0.0);
-
-            if priming {
-                if out_fifo.len() >= preroll_floats {
-                    priming = false;
-                    empty_frames_since_audio = 0;
-                    crossfade.trigger_fade_in();
-                } else {
-                    work.fill(0.0);
-                }
-            }
-
-            if !priming {
-                if out_fifo.len() >= needed_floats {
-                    for s in work.iter_mut() {
-                        *s = out_fifo.pop_front().unwrap_or(0.0);
-                    }
-                    if needed_floats >= 2 {
-                        last_l = work[needed_floats - 2];
-                        last_r = work[needed_floats - 1];
-                    }
-                    empty_frames_since_audio = 0;
-                } else {
-                    let avail = out_fifo.len() & !1;
-                    for s in &mut work[..avail] {
-                        *s = out_fifo.pop_front().unwrap_or(0.0);
-                    }
-                    if avail >= 2 {
-                        last_l = work[avail - 2];
-                        last_r = work[avail - 1];
-                    }
-                    // Smooth exponential decay from last sample instead of a hard step click to 0.0
-                    for frame in work[avail..].as_chunks_mut::<2>().0 {
-                        last_l *= 0.94;
-                        last_r *= 0.94;
-                        frame[0] = last_l;
-                        frame[1] = last_r;
-                    }
-                    empty_frames_since_audio =
-                        empty_frames_since_audio.saturating_add((needed_floats - avail) / 2);
-                    if empty_frames_since_audio > reprime_empty_limit {
-                        priming = true;
-                        last_l = 0.0;
-                        last_r = 0.0;
+            if !initialized_exclusive {
+                if priming {
+                    if out_fifo.len() >= preroll_floats {
+                        priming = false;
+                        empty_frames_since_audio = 0;
+                        crossfade.trigger_fade_in();
+                    } else if queued_wasapi_frames < low_water_frames {
+                        frames_to_write = low_water_frames.min(space_frames);
+                        work.resize(frames_to_write * 2, 0.0);
+                        work.fill(0.0);
                     }
                 }
+
+                if !priming {
+                    let avail_fifo_frames = out_fifo.len() / 2;
+                    let real_frames = avail_fifo_frames.min(space_frames);
+                    if real_frames > 0 {
+                        frames_to_write = real_frames;
+                        let needed_floats = real_frames * 2;
+                        work.resize(needed_floats, 0.0);
+                        for s in work.iter_mut() {
+                            *s = out_fifo.pop_front().unwrap_or(0.0);
+                        }
+                        if needed_floats >= 2 {
+                            last_l = work[needed_floats - 2];
+                            last_r = work[needed_floats - 1];
+                        }
+                        empty_frames_since_audio = 0;
+                    } else if queued_wasapi_frames < low_water_frames {
+                        let tail_frames = low_water_frames.min(space_frames);
+                        frames_to_write = tail_frames;
+                        work.resize(tail_frames * 2, 0.0);
+                        for frame in work.as_chunks_mut::<2>().0 {
+                            last_l *= 0.95;
+                            last_r *= 0.95;
+                            frame[0] = last_l;
+                            frame[1] = last_r;
+                        }
+                        empty_frames_since_audio =
+                            empty_frames_since_audio.saturating_add(tail_frames);
+                        if empty_frames_since_audio > reprime_empty_limit {
+                            priming = true;
+                            last_l = 0.0;
+                            last_r = 0.0;
+                            resampler.reset_drift();
+                        }
+                    }
+                }
+            } else {
+                frames_to_write = space_frames;
+                let needed_floats = space_frames * 2;
+                work.resize(needed_floats, 0.0);
+
+                if priming {
+                    if out_fifo.len() >= preroll_floats {
+                        priming = false;
+                        empty_frames_since_audio = 0;
+                        crossfade.trigger_fade_in();
+                    } else {
+                        work.fill(0.0);
+                    }
+                }
+
+                if !priming {
+                    if out_fifo.len() >= needed_floats {
+                        for s in work.iter_mut() {
+                            *s = out_fifo.pop_front().unwrap_or(0.0);
+                        }
+                        if needed_floats >= 2 {
+                            last_l = work[needed_floats - 2];
+                            last_r = work[needed_floats - 1];
+                        }
+                        empty_frames_since_audio = 0;
+                    } else {
+                        let avail = out_fifo.len() & !1;
+                        for s in &mut work[..avail] {
+                            *s = out_fifo.pop_front().unwrap_or(0.0);
+                        }
+                        if avail >= 2 {
+                            last_l = work[avail - 2];
+                            last_r = work[avail - 1];
+                        }
+                        for frame in work[avail..].as_chunks_mut::<2>().0 {
+                            last_l *= 0.95;
+                            last_r *= 0.95;
+                            frame[0] = last_l;
+                            frame[1] = last_r;
+                        }
+                        empty_frames_since_audio =
+                            empty_frames_since_audio.saturating_add((needed_floats - avail) / 2);
+                        if empty_frames_since_audio > reprime_empty_limit {
+                            priming = true;
+                            last_l = 0.0;
+                            last_r = 0.0;
+                            resampler.reset_drift();
+                        }
+                    }
+                }
             }
-            crossfade.apply_fade_in_stereo(&mut work);
-            live_lufs_bits.store(master.short_term_lufs().to_bits(), Ordering::Relaxed);
-            live_freeze.store(master.is_silence_frozen(), Ordering::Relaxed);
-            if let Some(mut g) = live_autoeq_gains.try_lock() {
-                *g = master.live_autoeq_gains_db();
-            }
-            if let Some(mut r) = learned_ref_db.try_lock() {
-                *r = master.learned_reference_db();
-            }
+        }
+
+        live_lufs_bits.store(master.short_term_lufs().to_bits(), Ordering::Relaxed);
+        live_freeze.store(master.is_silence_frozen(), Ordering::Relaxed);
+        if let Some(mut g) = live_autoeq_gains.try_lock() {
+            *g = master.live_autoeq_gains_db();
+        }
+        if let Some(mut r) = learned_ref_db.try_lock() {
+            *r = master.learned_reference_db();
+        }
+
+        if frames_to_write > 0 {
+            let active_floats = frames_to_write * 2;
+            crossfade.apply_fade_in_stereo(&mut work[..active_floats]);
 
             byte_buf.clear();
             match out_fmt {
                 OutputSampleFormat::Float32 => {
-                    for &s in &work {
+                    for &s in &work[..active_floats] {
                         byte_buf.extend_from_slice(&s.to_le_bytes());
                     }
                 }
                 OutputSampleFormat::Int32Pcm => {
-                    for &s in &work {
+                    for &s in &work[..active_floats] {
                         let v = (s.clamp(-1.0, 1.0) * 2_147_483_647.0).round() as i32;
                         byte_buf.extend_from_slice(&v.to_le_bytes());
                     }
                 }
                 OutputSampleFormat::Int16Pcm => {
-                    for &s in &work {
-                        // TPDF dither for transparent 16-bit DAC quantization
+                    for &s in &work[..active_floats] {
                         dither_rng = dither_rng.wrapping_mul(1664525).wrapping_add(1013904223);
                         let r1 = (dither_rng >> 16) as f32 / 65536.0;
                         dither_rng = dither_rng.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -725,7 +877,7 @@ fn run_render_loop(
                 .map_err(|e| format!("write_to_device: {e}"))?;
         }
 
-        if h_event.wait_for_event(250).is_err() && !stop.load(Ordering::Relaxed) {
+        if h_event.wait_for_event(500).is_err() && !stop.load(Ordering::Relaxed) {
             return Err("Render event wait timed out (device disconnected)".into());
         }
     }
@@ -739,7 +891,7 @@ fn run_render_loop(
 pub struct MicStudioWorker {
     stop_flag: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
-    pub config: Arc<Mutex<MicChainConfig>>,
+    pub config: Arc<VersionedSlot<MicChainConfig>>,
     pub vad_bits: Arc<AtomicU32>,
 }
 
@@ -747,7 +899,7 @@ impl MicStudioWorker {
     pub fn spawn(initial: MicChainConfig) -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop_flag);
-        let shared_cfg = Arc::new(Mutex::new(initial.clone()));
+        let shared_cfg = Arc::new(VersionedSlot::new(initial.clone()));
         let cfg_clone = Arc::clone(&shared_cfg);
         let vad_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let vad_clone = Arc::clone(&vad_bits);
@@ -789,18 +941,18 @@ impl Drop for MicStudioWorker {
 
 fn run_mic_supervision_loop(
     stop: &AtomicBool,
-    shared_cfg: &Mutex<MicChainConfig>,
+    shared_cfg: &VersionedSlot<MicChainConfig>,
     processor: &mut MicProcessor,
     vad_bits: &AtomicU32,
 ) {
     while !stop.load(Ordering::Relaxed) {
-        let cfg = shared_cfg.lock().clone();
+        let cfg = shared_cfg.snapshot();
         if !cfg.enabled {
             vad_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
             thread::sleep(Duration::from_millis(120));
             continue;
         }
-        processor.update_config(cfg.clone());
+        processor.update_config((*cfg).clone());
         let _ = run_mic_active_session(&cfg, stop, shared_cfg, processor, vad_bits);
         thread::sleep(Duration::from_millis(250));
     }
@@ -809,10 +961,11 @@ fn run_mic_supervision_loop(
 fn run_mic_active_session(
     initial_cfg: &MicChainConfig,
     stop: &AtomicBool,
-    shared_cfg: &Mutex<MicChainConfig>,
+    shared_cfg: &VersionedSlot<MicChainConfig>,
     processor: &mut MicProcessor,
     vad_bits: &AtomicU32,
 ) -> Result<(), String> {
+    let _mmcss = RtAudioThreadGuard::enter_pro_audio();
     let enumerator = DeviceEnumerator::new().map_err(|e| format!("DeviceEnumerator: {e}"))?;
     let input_dev = match &initial_cfg.input_device_id {
         Some(id) => enumerator
@@ -826,7 +979,14 @@ fn run_mic_active_session(
     let mut cap_client = input_dev
         .get_iaudioclient()
         .map_err(|e| format!("mic iaudioclient: {e}"))?;
-    let mono_fmt = WaveFormat::new(32, 32, SampleType::Float, INTERNAL_SAMPLE_RATE as usize, 1, None);
+    let mono_fmt = WaveFormat::new(
+        32,
+        32,
+        SampleType::Float,
+        INTERNAL_SAMPLE_RATE as usize,
+        1,
+        None,
+    );
     let (def_time, _) = cap_client.get_device_period().unwrap_or((100_000, 100_000));
     cap_client
         .initialize_client(
@@ -847,14 +1007,20 @@ fn run_mic_active_session(
         .get_audiocaptureclient()
         .map_err(|e| format!("mic capture client: {e}"))?;
 
-    // Optional output render stream (Virtual Mic playback input / self-monitor)
     let mut out_client = initial_cfg
         .output_virtual_mic_id
         .as_deref()
         .and_then(|id| enumerator.get_device(id).ok())
         .and_then(|d| d.get_iaudioclient().ok())
         .and_then(|mut ac| {
-            let st_fmt = WaveFormat::new(32, 32, SampleType::Float, INTERNAL_SAMPLE_RATE as usize, 2, None);
+            let st_fmt = WaveFormat::new(
+                32,
+                32,
+                SampleType::Float,
+                INTERNAL_SAMPLE_RATE as usize,
+                2,
+                None,
+            );
             let (dt, _) = ac.get_device_period().unwrap_or((100_000, 100_000));
             ac.initialize_client(
                 &st_fmt,
@@ -875,49 +1041,62 @@ fn run_mic_active_session(
         .start_stream()
         .map_err(|e| format!("mic start: {e}"))?;
 
-    let mut raw_deque: VecDeque<u8> = VecDeque::with_capacity(480 * 4 * 4);
-    let mut mono_buf: Vec<f32> = Vec::with_capacity(960);
-    let mut stereo_bytes: Vec<u8> = Vec::with_capacity(960 * 8);
+    let mut raw_deque: VecDeque<u8> = VecDeque::with_capacity(480 * 4 * 8);
+    let mut mono_buf: Vec<f32> = Vec::with_capacity(480);
+    let mut stereo_bytes: Vec<u8> = Vec::with_capacity(480 * 8);
+    let mut cfg_rev = shared_cfg.current_rev();
 
     while !stop.load(Ordering::Relaxed) {
-        if let Some(guard) = shared_cfg.try_lock() {
-            if !guard.enabled || guard.input_device_id != initial_cfg.input_device_id {
+        if let Some(cfg) = shared_cfg.get_if_newer(&mut cfg_rev) {
+            // Restart session if disabled OR if either input or virtual mic output changed (`ENG-M4`)
+            if !cfg.enabled
+                || cfg.input_device_id != initial_cfg.input_device_id
+                || cfg.output_virtual_mic_id != initial_cfg.output_virtual_mic_id
+            {
                 break;
             }
-            processor.update_config(guard.clone());
+            processor.update_config((*cfg).clone());
         }
 
-        if let Ok(Some(frames)) = capture.get_next_packet_size()
-            && frames > 0 {
-                let _ = capture.read_from_device_to_deque(&mut raw_deque);
+        // Drain ALL queued WASAPI capture packets (`ENG-M3`: eliminates unbounded latency growth!)
+        loop {
+            match capture.get_next_packet_size() {
+                Ok(Some(frames)) if frames > 0 => {
+                    if capture.read_from_device_to_deque(&mut raw_deque).is_err() {
+                        break;
+                    }
+                }
+                Ok(_) => break,
+                Err(_) => break,
             }
+        }
 
-        let avail = raw_deque.len() / 4;
-        if avail >= 480 {
-            mono_buf.clear();
-            for _ in 0..480 {
-                let b0 = raw_deque.pop_front().unwrap_or(0);
-                let b1 = raw_deque.pop_front().unwrap_or(0);
-                let b2 = raw_deque.pop_front().unwrap_or(0);
-                let b3 = raw_deque.pop_front().unwrap_or(0);
-                mono_buf.push(f32::from_le_bytes([b0, b1, b2, b3]));
-            }
+        // Hard ceiling on capture deque so latency can never creep upwards
+        if raw_deque.len() > MIC_MAX_DEQUE_BYTES {
+            let excess = (raw_deque.len() - 480 * 4 * 2) & !3;
+            raw_deque.drain(..excess);
+        }
+
+        // Process ALL available 480-sample chunks in one wakeup (`ENG-M3`)
+        while raw_deque.len() >= 480 * 4 {
+            decode_f32_from_deque(&mut raw_deque, 480, &mut mono_buf);
             let vad = processor.process_mono(&mut mono_buf);
             vad_bits.store(vad.to_bits(), Ordering::Relaxed);
 
             if let Some((ref ac, ref rc)) = out_client
-                && let Ok(space) = ac.get_available_space_in_frames() {
-                    let write_frames = (space as usize).min(mono_buf.len());
-                    if write_frames > 0 {
-                        stereo_bytes.clear();
-                        for &s in &mono_buf[..write_frames] {
-                            let bytes = s.to_le_bytes();
-                            stereo_bytes.extend_from_slice(&bytes);
-                            stereo_bytes.extend_from_slice(&bytes);
-                        }
-                        let _ = rc.write_to_device(&stereo_bytes, None);
+                && let Ok(space) = ac.get_available_space_in_frames()
+            {
+                let write_frames = (space as usize).min(mono_buf.len());
+                if write_frames > 0 {
+                    stereo_bytes.clear();
+                    for &s in &mono_buf[..write_frames] {
+                        let bytes = s.to_le_bytes();
+                        stereo_bytes.extend_from_slice(&bytes);
+                        stereo_bytes.extend_from_slice(&bytes);
                     }
+                    let _ = rc.write_to_device(&stereo_bytes, None);
                 }
+            }
         }
         let _ = h_event.wait_for_event(50);
     }

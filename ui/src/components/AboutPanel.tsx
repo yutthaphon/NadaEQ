@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
@@ -41,7 +41,7 @@ SOFTWARE.`;
 
 const FALLBACK_ABOUT: AppAboutInfo = {
   product_name: 'NadaEQ Studio',
-  version: '1.2.4',
+  version: '1.3.0',
   author: 'Yutthaphon Inchaiya',
   copyright: 'Copyright (c) 2026 Yutthaphon Inchaiya',
   license: 'MIT License',
@@ -91,13 +91,28 @@ const OPEN_SOURCE_CREDITS: { name: string; license: string; role: string }[] = [
 export const AboutPanel: React.FC<Props> = ({ about, onOpenUrl }) => {
   const info = about ?? FALLBACK_ABOUT;
   const [copiedKey, setCopiedKey] = useState<'version' | 'license' | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const copyText = (key: 'version' | 'license', text: string) => {
     navigator.clipboard
       ?.writeText(text)
       .then(() => {
         setCopiedKey(key);
-        window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1800);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedKey((cur) => (cur === key ? null : cur));
+        }, 1800);
       })
       .catch(() => {});
   };

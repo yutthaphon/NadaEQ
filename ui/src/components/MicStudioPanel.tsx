@@ -43,6 +43,7 @@ export const MicStudioPanel: React.FC<Props> = ({ config, snapshot, onUpdateMic 
 
         <button
           className={`btn ${mic.enabled ? 'btn-safe active' : 'btn-primary'}`}
+          aria-pressed={mic.enabled}
           onClick={() => onUpdateMic({ ...mic, enabled: !mic.enabled })}
         >
           {mic.enabled ? 'Mic Chain ON' : 'Enable Mic Chain'}
@@ -58,7 +59,9 @@ export const MicStudioPanel: React.FC<Props> = ({ config, snapshot, onUpdateMic 
         <div className="meter-bar-track">
           <div
             className="meter-bar-fill"
-            style={{ width: `${Math.round(snapshot.mic_vad_probability * 100)}%` }}
+            style={{
+              transform: `scaleX(${Math.max(0, Math.min(1, snapshot.mic_vad_probability)).toFixed(4)})`,
+            }}
           />
         </div>
       </div>

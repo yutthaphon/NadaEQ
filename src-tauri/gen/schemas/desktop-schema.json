@@ -177,6 +177,390 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the commit_learned_reference command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-commit-learned-reference",
+          "markdownDescription": "Enables the commit_learned_reference command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the eval_eq_response command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-eval-eq-response",
+          "markdownDescription": "Enables the eval_eq_response command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the export_apo_txt command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-export-apo-txt",
+          "markdownDescription": "Enables the export_apo_txt command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the fit_fr_csv_to_harman command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-fit-fr-csv-to-harman",
+          "markdownDescription": "Enables the fit_fr_csv_to_harman command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_app_about_info command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-app-about-info",
+          "markdownDescription": "Enables the get_app_about_info command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_engine_snapshot command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-engine-snapshot",
+          "markdownDescription": "Enables the get_engine_snapshot command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_engine_snapshot_delta command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-engine-snapshot-delta",
+          "markdownDescription": "Enables the get_engine_snapshot_delta command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_factory_presets command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-factory-presets",
+          "markdownDescription": "Enables the get_factory_presets command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_global_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-global-config",
+          "markdownDescription": "Enables the get_global_config command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_initial_tab command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-initial-tab",
+          "markdownDescription": "Enables the get_initial_tab command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_visualizer_binary command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-visualizer-binary",
+          "markdownDescription": "Enables the get_visualizer_binary command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the import_apo_txt command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-import-apo-txt",
+          "markdownDescription": "Enables the import_apo_txt command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the inspect_hrtf_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-inspect-hrtf-file",
+          "markdownDescription": "Enables the inspect_hrtf_file command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the install_virtual_driver command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-install-virtual-driver",
+          "markdownDescription": "Enables the install_virtual_driver command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the minimize_to_tray command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-minimize-to-tray",
+          "markdownDescription": "Enables the minimize_to_tray command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_external_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-external-url",
+          "markdownDescription": "Enables the open_external_url command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the reset_hearing_dose command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-reset-hearing-dose",
+          "markdownDescription": "Enables the reset_hearing_dose command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the search_headphone_catalog command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-search-headphone-catalog",
+          "markdownDescription": "Enables the search_headphone_catalog command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_device_priority command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-device-priority",
+          "markdownDescription": "Enables the set_device_priority command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_engine_mode command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-engine-mode",
+          "markdownDescription": "Enables the set_engine_mode command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_global_bypass command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-global-bypass",
+          "markdownDescription": "Enables the set_global_bypass command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_rta_active command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-rta-active",
+          "markdownDescription": "Enables the set_rta_active command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_system_master_mute command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-system-master-mute",
+          "markdownDescription": "Enables the set_system_master_mute command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_system_master_volume command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-system-master-volume",
+          "markdownDescription": "Enables the set_system_master_volume command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_test_signal command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-test-signal",
+          "markdownDescription": "Enables the set_test_signal command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_visualizer_active command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-visualizer-active",
+          "markdownDescription": "Enables the set_visualizer_active command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the update_app_rule command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-app-rule",
+          "markdownDescription": "Enables the update_app_rule command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the update_device_profile command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-device-profile",
+          "markdownDescription": "Enables the update_device_profile command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the update_global_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-global-settings",
+          "markdownDescription": "Enables the update_global_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the update_master_autoeq command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-master-autoeq",
+          "markdownDescription": "Enables the update_master_autoeq command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the update_mic_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-mic-config",
+          "markdownDescription": "Enables the update_mic_config command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the update_pro_audio_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-pro-audio-settings",
+          "markdownDescription": "Enables the update_pro_audio_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the commit_learned_reference command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-commit-learned-reference",
+          "markdownDescription": "Denies the commit_learned_reference command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the eval_eq_response command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-eval-eq-response",
+          "markdownDescription": "Denies the eval_eq_response command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the export_apo_txt command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-export-apo-txt",
+          "markdownDescription": "Denies the export_apo_txt command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the fit_fr_csv_to_harman command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-fit-fr-csv-to-harman",
+          "markdownDescription": "Denies the fit_fr_csv_to_harman command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_app_about_info command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-app-about-info",
+          "markdownDescription": "Denies the get_app_about_info command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_engine_snapshot command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-engine-snapshot",
+          "markdownDescription": "Denies the get_engine_snapshot command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_engine_snapshot_delta command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-engine-snapshot-delta",
+          "markdownDescription": "Denies the get_engine_snapshot_delta command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_factory_presets command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-factory-presets",
+          "markdownDescription": "Denies the get_factory_presets command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_global_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-global-config",
+          "markdownDescription": "Denies the get_global_config command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_initial_tab command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-initial-tab",
+          "markdownDescription": "Denies the get_initial_tab command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_visualizer_binary command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-visualizer-binary",
+          "markdownDescription": "Denies the get_visualizer_binary command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the import_apo_txt command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-import-apo-txt",
+          "markdownDescription": "Denies the import_apo_txt command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the inspect_hrtf_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-inspect-hrtf-file",
+          "markdownDescription": "Denies the inspect_hrtf_file command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the install_virtual_driver command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-install-virtual-driver",
+          "markdownDescription": "Denies the install_virtual_driver command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the minimize_to_tray command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-minimize-to-tray",
+          "markdownDescription": "Denies the minimize_to_tray command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_external_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-external-url",
+          "markdownDescription": "Denies the open_external_url command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the reset_hearing_dose command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-reset-hearing-dose",
+          "markdownDescription": "Denies the reset_hearing_dose command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the search_headphone_catalog command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-search-headphone-catalog",
+          "markdownDescription": "Denies the search_headphone_catalog command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_device_priority command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-device-priority",
+          "markdownDescription": "Denies the set_device_priority command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_engine_mode command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-engine-mode",
+          "markdownDescription": "Denies the set_engine_mode command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_global_bypass command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-global-bypass",
+          "markdownDescription": "Denies the set_global_bypass command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_rta_active command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-rta-active",
+          "markdownDescription": "Denies the set_rta_active command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_system_master_mute command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-system-master-mute",
+          "markdownDescription": "Denies the set_system_master_mute command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_system_master_volume command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-system-master-volume",
+          "markdownDescription": "Denies the set_system_master_volume command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_test_signal command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-test-signal",
+          "markdownDescription": "Denies the set_test_signal command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_visualizer_active command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-visualizer-active",
+          "markdownDescription": "Denies the set_visualizer_active command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_app_rule command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-app-rule",
+          "markdownDescription": "Denies the update_app_rule command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_device_profile command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-device-profile",
+          "markdownDescription": "Denies the update_device_profile command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_global_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-global-settings",
+          "markdownDescription": "Denies the update_global_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_master_autoeq command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-master-autoeq",
+          "markdownDescription": "Denies the update_master_autoeq command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_mic_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-mic-config",
+          "markdownDescription": "Denies the update_mic_config command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_pro_audio_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-pro-audio-settings",
+          "markdownDescription": "Denies the update_pro_audio_settings command without any pre-configured scope."
+        },
+        {
           "description": "This permission set configures if your\napplication can enable or disable auto\nstarting the application on boot.\n\n#### Granted Permissions\n\nIt allows all to check, enable and\ndisable the automatic start on boot.\n\n\n#### This default permission set includes:\n\n- `allow-enable`\n- `allow-disable`\n- `allow-is-enabled`",
           "type": "string",
           "const": "autostart:default",

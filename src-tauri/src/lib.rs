@@ -4,75 +4,187 @@ mod tray;
 
 use nada_audio::AudioEngine;
 use nada_core::store;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
-use tauri::Manager;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use tauri::{Emitter, Manager};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0,
+    WPARAM,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SET_QUOTA, SetEvent, SetProcessWorkingSetSize, WaitForSingleObject,
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentProcess, OpenEventW, OpenMutexW,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, SYNCHRONIZATION_ACCESS_RIGHTS,
+    SetEvent, SetProcessWorkingSetSize, WaitForMultipleObjects,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW,
 };
 use windows::core::PCWSTR;
 
-/// Chromium WebView2 memory & GPU diet flags applied to both initial window (`tauri.conf.json`)
-/// and recreated Zero-WebView Tray windows (`tray::ensure_main_window`):
-/// - `--disable-accelerated-2d-canvas` eliminates Skia's ~256 MB GPU 2D Canvas cache and high GPU load.
-/// - Disables unused Edge mini-menus, PDF UI, SmartScreen, Translate, SpareRenderer, BFCache, MediaRouter,
-///   and WebView2's own AudioService (all audio runs in pure Rust).
-pub const WEBVIEW_DIET_ARGS: &str = "--disable-accelerated-2d-canvas --disable-gpu-shader-disk-cache --renderer-process-limit=1 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,TranslateUI,SpareRendererForSitePerProcess,BackForwardCache,MediaRouter,AudioServiceOutOfProcess,OptimizationHints --disable-extensions --disable-component-update --disable-background-networking --no-pings";
+pub const MAIN_WINDOW_TITLE: &str = "NadaEQ — Real-Time Audio Studio & Per-App Router";
+pub const MAIN_WINDOW_WIDTH: f64 = 1220.0;
+pub const MAIN_WINDOW_HEIGHT: f64 = 760.0;
+pub const MAIN_WINDOW_MIN_WIDTH: f64 = 860.0;
+pub const MAIN_WINDOW_MIN_HEIGHT: f64 = 600.0;
+
+/// Chromium WebView2 memory & GPU diet flags (SmartScreen & security updates remain enabled, `CT-L5`).
+pub const WEBVIEW_DIET_ARGS: &str = "--disable-accelerated-2d-canvas --disable-gpu-shader-disk-cache --renderer-process-limit=1 --disable-features=msWebOOUI,msPdfOOUI,TranslateUI,SpareRendererForSitePerProcess,BackForwardCache,MediaRouter,AudioServiceOutOfProcess,OptimizationHints --disable-extensions --disable-background-networking --no-pings";
+
+const SINGLE_INSTANCE_MUTEX: &str = r"Local\NadaEqSingleInstance";
+const SHOW_MAIN_EVENT: &str = r"Local\NadaEqShowMainEvent";
+const QUIT_EVENT: &str = r"Local\NadaEqQuitEvent";
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct LaunchIntent {
+    tab: Option<String>,
+    test_signal: Option<bool>,
+}
+
+fn launch_intent_path() -> std::path::PathBuf {
+    store::config_dir().join("launch_intent.json")
+}
+
+/// Signal any running NadaEQ instance to perform a clean graceful shutdown (restoring Windows
+/// default playback via the 3-role watchdog) and wait up to 4 seconds for it to exit (`CT-H5`).
+pub fn request_graceful_quit_existing() {
+    let quit_w = to_wide_null(QUIT_EVENT);
+    let mtx_w = to_wide_null(SINGLE_INSTANCE_MUTEX);
+    unsafe {
+        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(quit_w.as_ptr())) {
+            let _ = SetEvent(ev);
+            let _ = CloseHandle(ev);
+        } else {
+            return;
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline {
+            match OpenMutexW(
+                SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000),
+                false,
+                PCWSTR(mtx_w.as_ptr()),
+            ) {
+                Ok(h) => {
+                    let _ = CloseHandle(h);
+                    thread::sleep(Duration::from_millis(60));
+                }
+                Err(_) => break,
+            }
+        }
+    }
+}
+
 struct SingleInstanceGuard {
     mutex: HANDLE,
     show_event: HANDLE,
+    quit_event: HANDLE,
+    watcher: Option<JoinHandle<()>>,
+}
+
+enum InstanceAcquire {
+    Primary(SingleInstanceGuard),
+    SecondarySignaled,
+    Failed(String),
 }
 
 impl SingleInstanceGuard {
-    /// Acquires a per-session Win32 mutex (`Local\NadaEqSingleInstance`).
-    /// Returns `None` if another instance is already running (signaling it to open/focus its
-    /// Studio window unless this second launch passed `--minimized`).
-    fn acquire_or_signal_existing(is_minimized: bool) -> Option<Self> {
-        let ev_name = to_wide_null(r"Local\NadaEqShowMainEvent");
-        let mtx_name = to_wide_null(r"Local\NadaEqSingleInstance");
+    fn acquire_or_signal_existing(
+        is_minimized: bool,
+        intent: Option<&LaunchIntent>,
+    ) -> InstanceAcquire {
+        let show_w = to_wide_null(SHOW_MAIN_EVENT);
+        let quit_w = to_wide_null(QUIT_EVENT);
+        let mtx_w = to_wide_null(SINGLE_INSTANCE_MUTEX);
         unsafe {
-            let show_event = CreateEventW(None, false, false, PCWSTR(ev_name.as_ptr())).ok()?;
-            let mutex = match CreateMutexW(None, false, PCWSTR(mtx_name.as_ptr())) {
+            let show_event = match CreateEventW(None, false, false, PCWSTR(show_w.as_ptr())) {
                 Ok(h) => h,
-                Err(_) => {
+                Err(e) => return InstanceAcquire::Failed(format!("CreateEventW(show): {e}")),
+            };
+            let quit_event = match CreateEventW(None, false, false, PCWSTR(quit_w.as_ptr())) {
+                Ok(h) => h,
+                Err(e) => {
                     let _ = CloseHandle(show_event);
-                    return None;
+                    return InstanceAcquire::Failed(format!("CreateEventW(quit): {e}"));
+                }
+            };
+            let mutex = match CreateMutexW(None, false, PCWSTR(mtx_w.as_ptr())) {
+                Ok(h) => h,
+                Err(e) => {
+                    let _ = CloseHandle(quit_event);
+                    let _ = CloseHandle(show_event);
+                    return InstanceAcquire::Failed(format!("CreateMutexW: {e}"));
                 }
             };
             if GetLastError() == ERROR_ALREADY_EXISTS {
+                if let Some(li) = intent
+                    && let Ok(bytes) = serde_json::to_vec(li)
+                {
+                    let _ = store::atomic_write_bytes(&launch_intent_path(), &bytes);
+                }
                 if !is_minimized {
                     let _ = SetEvent(show_event);
                 }
                 let _ = CloseHandle(mutex);
+                let _ = CloseHandle(quit_event);
                 let _ = CloseHandle(show_event);
-                return None;
+                return InstanceAcquire::SecondarySignaled;
             }
-            Some(Self { mutex, show_event })
+            InstanceAcquire::Primary(Self {
+                mutex,
+                show_event,
+                quit_event,
+                watcher: None,
+            })
         }
     }
 
     fn show_event_addr(&self) -> usize {
         self.show_event.0 as usize
     }
+
+    fn quit_event_addr(&self) -> usize {
+        self.quit_event.0 as usize
+    }
+
+    fn set_watcher(&mut self, handle: JoinHandle<()>) {
+        self.watcher = Some(handle);
+    }
+
+    fn shutdown(&mut self, exit_flag: &AtomicBool) {
+        exit_flag.store(true, Ordering::SeqCst);
+        unsafe {
+            if !self.quit_event.is_invalid() {
+                let _ = SetEvent(self.quit_event);
+            }
+        }
+        if let Some(j) = self.watcher.take() {
+            let _ = j.join();
+        }
+    }
 }
 
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
+        if let Some(j) = self.watcher.take() {
+            let _ = j.join();
+        }
         unsafe {
+            if !self.quit_event.is_invalid() {
+                let _ = CloseHandle(self.quit_event);
+            }
             if !self.show_event.is_invalid() {
                 let _ = CloseHandle(self.show_event);
             }
@@ -83,13 +195,105 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
-/// One-shot background working-set trim for `nada-eq.exe` and its descendant `msedgewebview2.exe`
-/// processes to reclaim cold one-time Chromium startup/font/ICU pages without impacting active DSP.
+// Global engine pointer used ONLY by the hidden `WM_ENDSESSION` message loop thread (`ENG-M7`).
+static END_SESSION_ENGINE: parking_lot::Mutex<Option<Arc<AudioEngine>>> =
+    parking_lot::Mutex::new(None);
+static END_SESSION_HWND: AtomicIsize = AtomicIsize::new(0);
+
+unsafe extern "system" fn end_session_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            if wparam.0 != 0
+                && let Some(eng) = END_SESSION_ENGINE.lock().as_ref().cloned()
+            {
+                eng.shutdown_and_restore_default();
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe {
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn spawn_endsession_watcher(engine: Arc<AudioEngine>) -> Option<JoinHandle<()>> {
+    *END_SESSION_ENGINE.lock() = Some(engine);
+    thread::Builder::new()
+        .name("nada-endsession".into())
+        .spawn(move || unsafe {
+            let class_name = to_wide_null("NadaEqEndSessionWatcher");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(end_session_wnd_proc),
+                lpszClassName: PCWSTR(class_name.as_ptr()),
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+            let title = to_wide_null("NadaEQ Session Guard");
+            if let Ok(hwnd) = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            ) {
+                END_SESSION_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                END_SESSION_HWND.store(0, Ordering::SeqCst);
+            }
+            *END_SESSION_ENGINE.lock() = None;
+        })
+        .ok()
+}
+
+fn stop_endsession_watcher(handle: Option<JoinHandle<()>>) {
+    let raw = END_SESSION_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(raw as *mut std::ffi::c_void)),
+                WM_CLOSE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+    if let Some(j) = handle {
+        let _ = j.join();
+    }
+}
+
 pub fn schedule_working_set_trim(delay_ms: u64) {
-    let _ = std::thread::Builder::new()
+    let _ = thread::Builder::new()
         .name("nada-ws-trim".into())
         .spawn(move || {
-            std::thread::sleep(Duration::from_millis(delay_ms));
+            thread::sleep(Duration::from_millis(delay_ms));
             trim_process_tree_working_set();
         });
 }
@@ -116,7 +320,8 @@ fn trim_process_tree_working_set() {
                     .iter()
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
-                let exe = String::from_utf16_lossy(&entry.szExeFile[..nul_pos]).to_ascii_lowercase();
+                let exe =
+                    String::from_utf16_lossy(&entry.szExeFile[..nul_pos]).to_ascii_lowercase();
                 children_by_parent
                     .entry(entry.th32ParentProcessID)
                     .or_default()
@@ -129,7 +334,6 @@ fn trim_process_tree_working_set() {
         }
         let _ = CloseHandle(snap);
 
-        // BFS from `self_pid` to find our `msedgewebview2.exe` manager + renderer/gpu/utility children
         let mut queue = vec![self_pid];
         let mut visited = HashSet::new();
         visited.insert(self_pid);
@@ -167,7 +371,10 @@ pub struct AppState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let initial_config = store::load_default_config();
+    let load_outcome = store::load_default_config_with_recovery();
+    let initial_config = load_outcome.config;
+    let initial_warning = load_outcome.warning;
+
     let args: Vec<String> = std::env::args().collect();
     let explicit_minimized = args.iter().any(|a| a == "--minimized");
     let explicit_open = args
@@ -175,36 +382,63 @@ pub fn run() {
         .any(|a| a == "--show" || a == "--open-fx" || a == "--tab" || a == "--test-signal");
     let start_minimized = !explicit_open && (initial_config.start_minimized || explicit_minimized);
 
-    let Some(single_instance_guard) =
-        SingleInstanceGuard::acquire_or_signal_existing(explicit_minimized)
-    else {
-        return;
-    };
-    let show_event_addr = single_instance_guard.show_event_addr();
-
     let start_test_signal = args.iter().any(|a| a == "--test-signal");
-    let initial_tab = if args.iter().any(|a| a == "--open-fx") {
-        "fx".to_string()
-    } else if let Some(pos) = args.iter().position(|a| a == "--tab") {
-        args.get(pos + 1).cloned().unwrap_or_else(|| "studio".to_string())
+    let requested_tab = if args.iter().any(|a| a == "--open-fx") {
+        Some("fx".to_string())
     } else {
-        "studio".to_string()
+        args.iter().position(|a| a == "--tab").map(|pos| {
+            args.get(pos + 1)
+                .cloned()
+                .unwrap_or_else(|| "studio".to_string())
+        })
     };
 
-    let engine = AudioEngine::start(initial_config.clone());
+    let intent = if requested_tab.is_some() || start_test_signal {
+        Some(LaunchIntent {
+            tab: requested_tab.clone(),
+            test_signal: if start_test_signal { Some(true) } else { None },
+        })
+    } else {
+        None
+    };
+
+    let mut single_instance_guard =
+        match SingleInstanceGuard::acquire_or_signal_existing(explicit_minimized, intent.as_ref()) {
+            InstanceAcquire::Primary(guard) => Some(guard),
+            InstanceAcquire::SecondarySignaled => return,
+            InstanceAcquire::Failed(err) => {
+                log::warn!("Single-instance guard warning ({err}); continuing startup");
+                None
+            }
+        };
+
+    let initial_tab = requested_tab.unwrap_or_else(|| "studio".to_string());
+
+    let engine = AudioEngine::start_with_warning(initial_config.clone(), initial_warning);
     if start_test_signal {
         engine.set_test_signal(true);
     }
+    let endsession_handle = spawn_endsession_watcher(Arc::clone(&engine));
+
     let should_exit = Arc::new(AtomicBool::new(false));
     let exit_flag_run = Arc::clone(&should_exit);
     let exit_flag_ipc = Arc::clone(&should_exit);
+    let exit_flag_cleanup = Arc::clone(&should_exit);
     let engine_run = Arc::clone(&engine);
+
+    let show_quit_addrs = single_instance_guard
+        .as_ref()
+        .map(|g| (g.show_event_addr(), g.quit_event_addr()));
+    let watcher_slot: Arc<parking_lot::Mutex<Option<JoinHandle<()>>>> =
+        Arc::new(parking_lot::Mutex::new(None));
+    let watcher_slot_setup = Arc::clone(&watcher_slot);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        // Do NOT hardcode `--minimized` here (`CT-M6`): startup honors `config.start_minimized` dynamically!
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--minimized"]),
+            None,
         ))
         .manage(AppState {
             engine: Arc::clone(&engine),
@@ -248,23 +482,55 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle();
             tray::build_system_tray(handle)?;
-            hotkeys::apply_hotkeys(handle, &initial_config.hotkeys);
+            let hk_warnings = hotkeys::apply_hotkeys(handle, &initial_config.hotkeys);
+            if !hk_warnings.is_empty() {
+                engine.set_warning(Some(hk_warnings.join("; ")));
+            }
 
-            let wake_handle = handle.clone();
-            let _ = std::thread::Builder::new()
-                .name("nada-single-instance".into())
-                .spawn(move || {
-                    let ev = HANDLE(show_event_addr as *mut std::ffi::c_void);
-                    while !exit_flag_ipc.load(Ordering::Relaxed) {
-                        let wait = unsafe { WaitForSingleObject(ev, 400) };
-                        if wait == WAIT_OBJECT_0 {
-                            let h = wake_handle.clone();
-                            let _ = wake_handle.run_on_main_thread(move || {
-                                tray::ensure_main_window(&h);
-                            });
+            if let Some((show_addr, quit_addr)) = show_quit_addrs {
+                let wake_handle = handle.clone();
+                if let Ok(jh) = thread::Builder::new()
+                    .name("nada-single-instance".into())
+                    .spawn(move || {
+                        let events = [
+                            HANDLE(show_addr as *mut std::ffi::c_void),
+                            HANDLE(quit_addr as *mut std::ffi::c_void),
+                        ];
+                        while !exit_flag_ipc.load(Ordering::Relaxed) {
+                            let wait = unsafe { WaitForMultipleObjects(&events, false, 400) };
+                            if wait == WAIT_OBJECT_0 {
+                                let intent_p = launch_intent_path();
+                                let parsed_intent = std::fs::read_to_string(&intent_p)
+                                    .ok()
+                                    .and_then(|s| serde_json::from_str::<LaunchIntent>(&s).ok());
+                                let _ = std::fs::remove_file(&intent_p);
+
+                                let h = wake_handle.clone();
+                                let _ = wake_handle.run_on_main_thread(move || {
+                                    if let Some(li) = parsed_intent {
+                                        if let Some(ts) = li.test_signal {
+                                            h.state::<AppState>().engine.set_test_signal(ts);
+                                        }
+                                        if let Some(tab) = li.tab {
+                                            let _ = h.emit("nada://switch-tab", tab);
+                                        }
+                                    }
+                                    tray::ensure_main_window(&h);
+                                });
+                            } else if wait.0 == WAIT_OBJECT_0.0 + 1 {
+                                exit_flag_ipc.store(true, Ordering::SeqCst);
+                                let h = wake_handle.clone();
+                                let _ = wake_handle.run_on_main_thread(move || {
+                                    h.exit(0);
+                                });
+                                break;
+                            }
                         }
-                    }
-                });
+                    })
+                {
+                    *watcher_slot_setup.lock() = Some(jh);
+                }
+            }
 
             if let Some(main_win) = app.get_webview_window("main") {
                 tray::attach_close_to_tray_handler(&main_win);
@@ -286,8 +552,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Failed to build NadaEQ Tauri application");
 
-    // CRITICAL: Keep the Rust Audio Engine & System Tray alive when the last WebView2 window
-    // is destroyed for Zero-WebView Background Mode! Only exit when `should_exit` is explicitly set.
+    if let (Some(guard), Some(jh)) = (single_instance_guard.as_mut(), watcher_slot.lock().take()) {
+        guard.set_watcher(jh);
+    }
+
     app.run(move |_app_handle, event| match event {
         tauri::RunEvent::ExitRequested { api, .. } => {
             if !exit_flag_run.load(Ordering::Relaxed) {
@@ -299,5 +567,9 @@ pub fn run() {
         }
         _ => {}
     });
-    drop(single_instance_guard);
+
+    if let Some(mut guard) = single_instance_guard {
+        guard.shutdown(&exit_flag_cleanup);
+    }
+    stop_endsession_watcher(endsession_handle);
 }

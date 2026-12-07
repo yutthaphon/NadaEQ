@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
   decodeBinaryVisFrame,
+  type AppAboutInfo,
   type AppRule,
   type AutoEqRealtimeConfig,
   type AutoSwitchRule,
@@ -23,6 +24,14 @@ export function isTauriRuntime(): boolean {
 
 export async function getInitialTab(): Promise<string> {
   return invoke<string>('get_initial_tab');
+}
+
+export async function getAppAboutInfo(): Promise<AppAboutInfo> {
+  return invoke<AppAboutInfo>('get_app_about_info');
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  return invoke<void>('open_external_url', { url });
 }
 
 export interface SnapshotDelta {

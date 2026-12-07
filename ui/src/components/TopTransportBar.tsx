@@ -28,6 +28,8 @@ interface Props {
     systemMuted: boolean;
   };
   installingDriver: boolean;
+  appVersion?: string;
+  onOpenAbout?: () => void;
   onToggleBypass: () => void;
   onToggleTestSignal: () => void;
   onChangeMode: (mode: EngineMode, sinkId: string | null) => void;
@@ -69,6 +71,8 @@ export const TopTransportBar: React.FC<Props> = ({
   snapshot,
   visHud,
   installingDriver,
+  appVersion,
+  onOpenAbout,
   onToggleBypass,
   onToggleTestSignal,
   onChangeMode,
@@ -99,7 +103,19 @@ export const TopTransportBar: React.FC<Props> = ({
           <Activity size={17} />
         </div>
         <div>
-          <div className="brand-title">NadaEQ Studio</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div className="brand-title">NadaEQ Studio</div>
+            {appVersion && (
+              <button
+                type="button"
+                className="brand-version-btn"
+                onClick={onOpenAbout}
+                title="เกี่ยวกับโปรแกรม เวอร์ชัน ผู้จัดทำ และสัญญาอนุญาต (About & License)"
+              >
+                v{appVersion}
+              </button>
+            )}
+          </div>
           <div className="brand-sub mono">RUST REAL-TIME DSP • WASAPI ROUTER</div>
         </div>
       </div>

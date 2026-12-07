@@ -317,6 +317,22 @@ export interface EngineSnapshot {
   status_message: string;
 }
 
+export interface AppAboutInfo {
+  product_name: string;
+  version: string;
+  author: string;
+  copyright: string;
+  license: string;
+  license_text: string;
+  repository_url: string;
+  website_url: string;
+  releases_url: string;
+  author_url: string;
+  rust_edition: string;
+  tauri_version: string;
+  arch: string;
+}
+
 export interface HeadphoneEntry {
   id: string;
   brand: string;

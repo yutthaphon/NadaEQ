@@ -4,12 +4,14 @@ import {
   AudioLines,
   Disc3,
   Headphones,
+  Info,
   Mic,
   Orbit,
   Settings,
   Sliders,
   Zap,
 } from 'lucide-react';
+import { AboutPanel } from './components/AboutPanel';
 import { AppMixerPanel } from './components/AppMixerPanel';
 import { DevicePriorityPanel } from './components/DevicePriorityPanel';
 import { EqStudioPanel } from './components/EqStudioPanel';
@@ -20,6 +22,7 @@ import { SpatialStudioPanel } from './components/SpatialStudioPanel';
 import { extractHudMetrics, TopTransportBar } from './components/TopTransportBar';
 import {
   commitLearnedReference,
+  getAppAboutInfo,
   getEngineSnapshot,
   getEngineSnapshotDelta,
   getFactoryPresets,
@@ -28,6 +31,7 @@ import {
   installVirtualDriver,
   isTauriRuntime,
   minimizeToTray,
+  openExternalUrl,
   pollVisualizerBinary,
   resetHearingDose,
   setDevicePriority,
@@ -50,6 +54,7 @@ import {
   type VisualizerMode,
 } from './renderers/VisualizerCanvas';
 import type {
+  AppAboutInfo,
   AppRule,
   AutoEqRealtimeConfig,
   AutoSwitchRule,
@@ -65,13 +70,14 @@ import type {
   ResamplerQuality,
 } from './types/nada';
 
-type NavTab = 'studio' | 'fx' | 'spatial' | 'apps' | 'devices' | 'mic' | 'settings';
+type NavTab = 'studio' | 'fx' | 'spatial' | 'apps' | 'devices' | 'mic' | 'settings' | 'about';
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<NavTab>('studio');
   const [visMode, setVisMode] = useState<VisualizerMode>('split');
   const [config, setConfig] = useState<GlobalConfig | null>(null);
   const [snapshot, setSnapshot] = useState<EngineSnapshot | null>(null);
+  const [aboutInfo, setAboutInfo] = useState<AppAboutInfo | null>(null);
   const [presets, setPresets] = useState<EqProfile[]>([]);
   const [editTarget, setEditTarget] = useState<
     { kind: 'device'; id: string } | { kind: 'app'; exeKey: string }
@@ -96,11 +102,12 @@ export const App: React.FC = () => {
 
     const loadAll = async () => {
       try {
-        const [cfg, delta, fac, initTab] = await Promise.all([
+        const [cfg, delta, fac, initTab, about] = await Promise.all([
           getGlobalConfig(),
           getEngineSnapshotDelta(0),
           getFactoryPresets(),
           getInitialTab().catch(() => 'studio'),
+          getAppAboutInfo().catch(() => null),
         ]);
         if (!alive) return;
         const snap = delta ? delta.snapshot : await getEngineSnapshot();
@@ -108,6 +115,7 @@ export const App: React.FC = () => {
         snapshotSeqRef.current = delta?.seq ?? 0;
         setConfig(cfg);
         setSnapshot(snap);
+        setAboutInfo(about);
         setPresets(fac);
         setVisHud((prev) => ({
           ...prev,
@@ -121,7 +129,8 @@ export const App: React.FC = () => {
           initTab === 'apps' ||
           initTab === 'devices' ||
           initTab === 'mic' ||
-          initTab === 'settings'
+          initTab === 'settings' ||
+          initTab === 'about'
         ) {
           setTab(initTab);
         }
@@ -440,6 +449,18 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleOpenUrl = async (url: string) => {
+    try {
+      if (isTauriRuntime()) {
+        await openExternalUrl(url);
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    } catch (e) {
+      showError(e);
+    }
+  };
+
   if (!config || !snapshot) {
     return (
       <div
@@ -465,6 +486,8 @@ export const App: React.FC = () => {
         snapshot={snapshot}
         visHud={visHud}
         installingDriver={installingDriver}
+        appVersion={aboutInfo?.version}
+        onOpenAbout={() => setTab('about')}
         onToggleBypass={handleToggleBypass}
         onToggleTestSignal={handleToggleTestSignal}
         onChangeMode={handleChangeMode}
@@ -526,6 +549,12 @@ export const App: React.FC = () => {
           >
             <Settings size={15} /> Optimization & Hotkeys
           </button>
+          <button
+            className={`nav-btn ${tab === 'about' ? 'active' : ''}`}
+            onClick={() => setTab('about')}
+          >
+            <Info size={15} /> About & License
+          </button>
         </aside>
 
         <main className="main-stage">
@@ -547,7 +576,10 @@ export const App: React.FC = () => {
           )}
 
           {/* Always-Live Hardware RGB Scrolling Waveform + Pre/Post Oscilloscope Strip */}
-          <section className="rack-panel" style={{ padding: 10 }}>
+          <section
+            className="rack-panel"
+            style={{ padding: 10, display: tab === 'about' ? 'none' : undefined }}
+          >
             <div
               style={{
                 display: 'flex',
@@ -728,6 +760,8 @@ export const App: React.FC = () => {
               onResetDose={handleResetDose}
             />
           )}
+
+          {tab === 'about' && <AboutPanel about={aboutInfo} onOpenUrl={handleOpenUrl} />}
         </main>
       </div>
 

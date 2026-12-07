@@ -6,9 +6,72 @@ use nada_core::{
 };
 use nada_dsp::eq::eval_profile_response_db;
 use nada_dsp::hrtf::inspect_custom_hrtf_file;
+use std::os::windows::process::CommandExt;
 use std::path::Path;
+use std::process::Command;
 use tauri::{AppHandle, Manager, State, ipc::Response};
 use tauri_plugin_autostart::ManagerExt;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(serde::Serialize)]
+pub struct AppAboutInfo {
+    pub product_name: &'static str,
+    pub version: &'static str,
+    pub author: &'static str,
+    pub copyright: &'static str,
+    pub license: &'static str,
+    pub license_text: &'static str,
+    pub repository_url: &'static str,
+    pub website_url: &'static str,
+    pub releases_url: &'static str,
+    pub author_url: &'static str,
+    pub rust_edition: &'static str,
+    pub tauri_version: &'static str,
+    pub arch: &'static str,
+}
+
+#[tauri::command]
+pub fn get_app_about_info() -> AppAboutInfo {
+    AppAboutInfo {
+        product_name: "NadaEQ Studio",
+        version: env!("CARGO_PKG_VERSION"),
+        author: "Yutthaphon Inchaiya",
+        copyright: "Copyright (c) 2026 Yutthaphon Inchaiya",
+        license: "MIT License",
+        license_text: include_str!("../../LICENSE"),
+        repository_url: "https://github.com/yutthaphon/NadaEQ",
+        website_url: "https://yutthaphon.github.io/NadaEQ/",
+        releases_url: "https://github.com/yutthaphon/NadaEQ/releases",
+        author_url: "https://github.com/yutthaphon",
+        rust_edition: "Rust 2024",
+        tauri_version: tauri::VERSION,
+        arch: std::env::consts::ARCH,
+    }
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    let allowed = matches!(
+        trimmed,
+        "https://github.com/yutthaphon"
+            | "https://github.com/yutthaphon/NadaEQ"
+            | "https://github.com/yutthaphon/NadaEQ/releases"
+            | "https://github.com/yutthaphon/NadaEQ/releases/latest"
+            | "https://github.com/yutthaphon/NadaEQ/issues"
+            | "https://yutthaphon.github.io/NadaEQ/"
+    );
+    if !allowed {
+        return Err("URL is not in the NadaEQ allowlist".to_string());
+    }
+    Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", trimmed])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to open browser: {e}"))?;
+    Ok(())
+}
 
 #[derive(serde::Serialize)]
 pub struct SnapshotDelta {

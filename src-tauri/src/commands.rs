@@ -1,4 +1,4 @@
-use crate::{AppState, hotkeys};
+use crate::{AppState, autostart, hotkeys};
 use nada_core::{
     AppRule, AutoEqRealtimeConfig, AutoSwitchRule, DeviceProfile, EngineMode, EngineSnapshot,
     EqProfile, GlobalConfig, HeadphoneEntry, HearingSafetyConfig, HotkeyConfig, MicChainConfig,
@@ -10,7 +10,6 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use tauri::{AppHandle, Manager, State, ipc::Response};
-use tauri_plugin_autostart::ManagerExt;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_EVAL_FREQS: usize = 2048;
@@ -276,19 +275,22 @@ pub fn update_global_settings(
     let mut warnings: Vec<String> = Vec::new();
     let mut final_start_with_windows = start_with_windows;
 
-    // Apply Windows Startup autolaunch BEFORE committing config so failures are accurately reported (`CT-M6`, `UI-M12`)
-    if start_with_windows != prev_cfg.start_with_windows {
-        let al = app.autolaunch();
-        let res = if start_with_windows {
-            al.enable()
-        } else {
-            al.disable()
-        };
-        if let Err(e) = res {
+    // Enforce Windows Startup registry state BEFORE committing config so failures are accurately
+    // reported (`CT-M6`, `UI-M12`) AND out-of-sync/missing registry keys self-heal on save.
+    if start_with_windows {
+        if (!prev_cfg.start_with_windows || !autostart::is_healthy_for_current_exe())
+            && let Err(e) = autostart::enable_for_current_exe()
+        {
             log::warn!("Autostart registration failed: {e}");
             warnings.push(format!("Autostart setting could not be updated: {e}"));
-            final_start_with_windows = prev_cfg.start_with_windows;
+            final_start_with_windows = false;
         }
+    } else if (prev_cfg.start_with_windows || autostart::is_registered_anywhere())
+        && let Err(e) = autostart::disable_autostart()
+    {
+        log::warn!("Autostart removal failed: {e}");
+        warnings.push(format!("Autostart setting could not be updated: {e}"));
+        final_start_with_windows = prev_cfg.start_with_windows;
     }
 
     // Re-register global hotkeys ONLY when hotkeys actually changed (`CT-M7`: dragging hearing sliders won't unregister shortcuts!)

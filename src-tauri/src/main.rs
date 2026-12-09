@@ -47,5 +47,16 @@ fn main() {
         }
     }
 
+    // CRITICAL FAST-PATH 5: Headless Windows Startup Registry Sync for NSIS Post-Install (`--sync-autostart`)
+    if args.get(1).map(String::as_str) == Some("--sync-autostart") {
+        match nada_eq_lib::sync_autostart_cli() {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("NadaEQ autostart sync warning: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     nada_eq_lib::run();
 }

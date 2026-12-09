@@ -26,6 +26,32 @@ pub fn attach_close_to_tray_handler(window: &WebviewWindow) {
     });
 }
 
+pub fn build_main_window(app: &AppHandle, visible: bool) -> Option<WebviewWindow> {
+    let win_res = if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main")
+        && let Ok(builder) = WebviewWindowBuilder::from_config(app, cfg)
+    {
+        builder.visible(visible).build()
+    } else {
+        WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            .title(crate::MAIN_WINDOW_TITLE)
+            .inner_size(crate::MAIN_WINDOW_WIDTH, crate::MAIN_WINDOW_HEIGHT)
+            .min_inner_size(crate::MAIN_WINDOW_MIN_WIDTH, crate::MAIN_WINDOW_MIN_HEIGHT)
+            .additional_browser_args(crate::WEBVIEW_DIET_ARGS)
+            .center()
+            .visible(visible)
+            .build()
+    };
+
+    if let Ok(win) = win_res {
+        attach_close_to_tray_handler(&win);
+        if visible {
+            let _ = win.set_focus();
+        }
+        return Some(win);
+    }
+    None
+}
+
 pub fn ensure_main_window(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.engine.set_visualizer_active(true);
@@ -37,16 +63,7 @@ pub fn ensure_main_window(app: &AppHandle) {
         return;
     }
 
-    if let Ok(win) = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .title(crate::MAIN_WINDOW_TITLE)
-        .inner_size(crate::MAIN_WINDOW_WIDTH, crate::MAIN_WINDOW_HEIGHT)
-        .min_inner_size(crate::MAIN_WINDOW_MIN_WIDTH, crate::MAIN_WINDOW_MIN_HEIGHT)
-        .additional_browser_args(crate::WEBVIEW_DIET_ARGS)
-        .center()
-        .build()
-    {
-        attach_close_to_tray_handler(&win);
-        let _ = win.set_focus();
+    if build_main_window(app, true).is_some() {
         crate::schedule_working_set_trim(2500);
     }
 }

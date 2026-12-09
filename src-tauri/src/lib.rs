@@ -1,3 +1,4 @@
+pub mod autostart;
 mod commands;
 mod hotkeys;
 mod tray;
@@ -369,18 +370,40 @@ pub struct AppState {
     pub initial_tab: String,
 }
 
+/// Synchronize Windows Startup (`HKCU\...\Run\NadaEQ`) with `%APPDATA%\NadaEQ\config.json`
+/// without launching the audio engine or GUI (used by NSIS `POSTINSTALL` after upgrades).
+pub fn sync_autostart_cli() -> Result<(), String> {
+    let mut outcome = store::load_default_config_with_recovery();
+    let rec = autostart::reconcile_on_startup(&mut outcome.config);
+    if rec.config_changed {
+        let _ = store::save_default_config(&outcome.config);
+    }
+    if let Some(warn) = rec.warning {
+        return Err(warn);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Normalize process working directory when launched by Windows Explorer (`HKCU\...\Run` starts in System32).
+    #[cfg(not(debug_assertions))]
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let _ = std::env::set_current_dir(dir);
+    }
+
     let load_outcome = store::load_default_config_with_recovery();
-    let initial_config = load_outcome.config;
-    let initial_warning = load_outcome.warning;
+    let mut initial_config = load_outcome.config;
+    let mut initial_warning = load_outcome.warning;
 
     let args: Vec<String> = std::env::args().collect();
+    let is_autostart = args.iter().any(|a| a == autostart::AUTOSTART_ARG);
     let explicit_minimized = args.iter().any(|a| a == "--minimized");
     let explicit_open = args
         .iter()
         .any(|a| a == "--show" || a == "--open-fx" || a == "--tab" || a == "--test-signal");
-    let start_minimized = !explicit_open && (initial_config.start_minimized || explicit_minimized);
 
     let start_test_signal = args.iter().any(|a| a == "--test-signal");
     let requested_tab = if args.iter().any(|a| a == "--open-fx") {
@@ -402,15 +425,32 @@ pub fn run() {
         None
     };
 
-    let mut single_instance_guard =
-        match SingleInstanceGuard::acquire_or_signal_existing(explicit_minimized, intent.as_ref()) {
-            InstanceAcquire::Primary(guard) => Some(guard),
-            InstanceAcquire::SecondarySignaled => return,
-            InstanceAcquire::Failed(err) => {
-                log::warn!("Single-instance guard warning ({err}); continuing startup");
-                None
-            }
-        };
+    let suppress_show_existing =
+        explicit_minimized || (is_autostart && initial_config.start_minimized);
+    let mut single_instance_guard = match SingleInstanceGuard::acquire_or_signal_existing(
+        suppress_show_existing,
+        intent.as_ref(),
+    ) {
+        InstanceAcquire::Primary(guard) => Some(guard),
+        InstanceAcquire::SecondarySignaled => return,
+        InstanceAcquire::Failed(err) => {
+            log::warn!("Single-instance guard warning ({err}); continuing startup");
+            None
+        }
+    };
+
+    // Self-heal missing/stale Windows Startup registry entry after NSIS upgrades or relocations,
+    // and reflect explicit Windows Task Manager disable state back into config (`CT-M6`).
+    let autostart_rec = autostart::reconcile_on_startup(&mut initial_config);
+    if autostart_rec.config_changed {
+        let _ = store::save_default_config(&initial_config);
+    }
+    initial_warning = match (initial_warning, autostart_rec.warning) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    };
+
+    let start_minimized = !explicit_open && (initial_config.start_minimized || explicit_minimized);
 
     let initial_tab = requested_tab.unwrap_or_else(|| "studio".to_string());
 
@@ -435,11 +475,6 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        // Do NOT hardcode `--minimized` here (`CT-M6`): startup honors `config.start_minimized` dynamically!
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
-        ))
         .manage(AppState {
             engine: Arc::clone(&engine),
             should_exit: Arc::clone(&should_exit),
@@ -532,20 +567,15 @@ pub fn run() {
                 }
             }
 
-            if let Some(main_win) = app.get_webview_window("main") {
-                tray::attach_close_to_tray_handler(&main_win);
-                if start_minimized {
-                    engine.set_visualizer_active(false);
-                    engine.set_rta_active(false);
-                    if initial_config.destroy_webview_on_close {
-                        let _ = main_win.destroy();
-                    } else {
-                        let _ = main_win.hide();
-                    }
-                    schedule_working_set_trim(350);
-                } else {
-                    schedule_working_set_trim(2500);
+            if start_minimized {
+                engine.set_visualizer_active(false);
+                engine.set_rta_active(false);
+                if !initial_config.destroy_webview_on_close {
+                    let _ = tray::build_main_window(handle, false);
                 }
+                schedule_working_set_trim(350);
+            } else {
+                tray::ensure_main_window(handle);
             }
             Ok(())
         })

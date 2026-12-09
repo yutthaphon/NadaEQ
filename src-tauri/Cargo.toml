@@ -25,7 +25,6 @@ nada-dsp.workspace = true
 nada-audio.workspace = true
 tauri.workspace = true
 tauri-plugin-global-shortcut.workspace = true
-tauri-plugin-autostart.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 parking_lot.workspace = true

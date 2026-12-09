@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.3.0"
+version = "1.3.1"
 edition = "2024"
 license = "MIT"
 authors = ["Yutthaphon Inchaiya"]
@@ -52,4 +52,3 @@ windows = { version = "0.62.2", features = [
 tauri = { version = "2.13.0", features = ["tray-icon", "image-png", "image-ico"] }
 tauri-build = "2.8.0"
 tauri-plugin-global-shortcut = "2.4.1"
-tauri-plugin-autostart = "2.7.0"

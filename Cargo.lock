@@ -2025,7 +2025,7 @@ dependencies = [
 
 [[package]]
 name = "nada-audio"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "log",
  "nada-core",
@@ -2043,7 +2043,7 @@ dependencies = [
 
 [[package]]
 name = "nada-core"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -2053,7 +2053,7 @@ dependencies = [
 
 [[package]]
 name = "nada-dsp"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "hound",
  "nada-core",
@@ -2065,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "nada-eq"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "log",
  "nada-audio",

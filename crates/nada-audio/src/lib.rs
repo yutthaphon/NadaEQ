@@ -50,6 +50,7 @@ use windows::Win32::System::Threading::{
 use windows::core::PCWSTR;
 
 type AppMeterList = Vec<(u32, f32, f32, f32)>;
+const IDLE_APP_CAPTURE_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Windows 10/11 High-Resolution Waitable Timer (0.5–3 ms precision, completely immune to
 /// Windows' default 15.625 ms `thread::sleep` tick granularity without raising system battery drain).
@@ -970,6 +971,7 @@ impl AudioEngine {
         let mut last_mode = EngineMode::PassiveMonitor;
         let mut last_foreground_exe: Option<String> = None;
         let mut worker_backoff: HashMap<String, (u32, Instant)> = HashMap::new();
+        let mut app_last_active: HashMap<u32, Instant> = HashMap::new();
 
         while !self.stop_flag.load(Ordering::Relaxed) {
             let now = Instant::now();
@@ -1006,7 +1008,9 @@ impl AudioEngine {
             let cfg_snap = self.config.read().clone();
             let primary_decision = resolve_primary_and_mirrors(&discovered_render, &cfg_snap);
             let active_procs = scanner.scan_active_processes(None);
-            *self.pid_root_map.write() = scanner.build_pid_root_map();
+            if let Some(map) = scanner.take_updated_pid_root_map() {
+                *self.pid_root_map.write() = map;
+            }
 
             // Query foreground exe AND expire it if the matched game/app closed (`AUX-M8`)
             if let Some(fg) = foreground_watcher::query_foreground_exe(&scanner) {
@@ -1102,6 +1106,9 @@ impl AudioEngine {
 
                 for &rpid in &proc.root_pids {
                     active_pids.insert(rpid);
+                    if app_is_playing {
+                        app_last_active.insert(rpid, now);
+                    }
                     new_app_routing.insert(rpid, (muted_by_solo, targets.clone()));
                     if cfg_snap.engine_mode == EngineMode::ActiveVirtualSink {
                         needed_app_spawns.push((rpid, key.clone(), rule.clone(), app_is_playing));
@@ -1120,6 +1127,7 @@ impl AudioEngine {
                     rule,
                 });
             }
+            app_last_active.retain(|pid, _| active_pids.contains(pid));
 
             let preview_key = primary_decision
                 .primary_device_id
@@ -1321,11 +1329,18 @@ impl AudioEngine {
                     };
 
                     // Record exponential backoff for any newly failed workers (`ENG-H3`)
+                    // and reap per-app capture threads that stayed silent beyond IDLE_APP_CAPTURE_TIMEOUT.
                     let mut failed_pids: Vec<u32> = Vec::new();
+                    let mut idle_expired_pids: HashSet<u32> = HashSet::new();
                     for (&pid, &failed) in &existing_apps {
                         if failed {
                             failed_pids.push(pid);
                             record_fail(&mut worker_backoff, format!("pid:{pid}"));
+                        } else if app_last_active
+                            .get(&pid)
+                            .is_none_or(|&t| now.duration_since(t) >= IDLE_APP_CAPTURE_TIMEOUT)
+                        {
+                            idle_expired_pids.insert(pid);
                         }
                     }
                     let mut failed_render_ids: Vec<String> = Vec::new();
@@ -1344,6 +1359,7 @@ impl AudioEngine {
                             Some(&failed) => failed,
                         };
                         if needs_spawn && can_retry(&worker_backoff, &bk) {
+                            app_last_active.insert(*pid, now);
                             newly_spawned_apps.push((
                                 *pid,
                                 key.clone(),
@@ -1420,16 +1436,24 @@ impl AudioEngine {
                             drop_captures.push(old_passive);
                         }
 
-                        // Remove exited OR failed app captures (so failed PIDs wait in backoff instead of respawning immediately)
+                        // Remove exited, failed, OR idle-expired app captures
+                        // (so silent background chat apps release threads & buffers until audio returns)
                         let stale_pids: Vec<u32> = rt
                             .app_captures
                             .keys()
                             .copied()
-                            .filter(|p| !active_pids.contains(p) || failed_pids.contains(p))
+                            .filter(|p| {
+                                !active_pids.contains(p)
+                                    || failed_pids.contains(p)
+                                    || idle_expired_pids.contains(p)
+                            })
                             .collect();
                         for sp in stale_pids {
                             if let Some((_, w)) = rt.app_captures.remove(&sp) {
                                 drop_captures.push(w);
+                            }
+                            if failed_pids.contains(&sp) || idle_expired_pids.contains(&sp) {
+                                app_last_active.remove(&sp);
                             }
                         }
                         for (pid, _, rule, _) in needed_app_spawns {
@@ -1672,6 +1696,8 @@ impl AudioEngine {
             passive_preview_dsp.set_global_bypass(bypass);
 
             let mut pushed_audio = false;
+            let mut sleep_ms = 3.0f32;
+            let vis_on = self.visualizer_active.load(Ordering::Relaxed);
             let (sys_vol, sys_muted) = (
                 self.shared_sys_vol.volume(),
                 self.shared_sys_vol.is_muted(),
@@ -1753,6 +1779,10 @@ impl AudioEngine {
                             }
                             pushed_audio = true;
                             last_audio_rx = now;
+                        } else if !vis_on
+                            && now.duration_since(last_audio_rx) >= Duration::from_millis(500)
+                        {
+                            sleep_ms = 12.0;
                         } else if now.duration_since(last_audio_rx) >= Duration::from_millis(24) {
                             let sil_frames = ((dt_sec * INTERNAL_SAMPLE_RATE as f32).round()
                                 as usize)
@@ -1834,6 +1864,7 @@ impl AudioEngine {
                             }
                         }
 
+                        let app_captures_empty = app_captures.is_empty();
                         let primary_telemetry = if mixed_any {
                             primary_device_id
                                 .as_ref()
@@ -1873,6 +1904,11 @@ impl AudioEngine {
                             }
                             pushed_audio = true;
                             last_audio_rx = now;
+                        } else if !vis_on
+                            && app_captures_empty
+                            && now.duration_since(last_audio_rx) >= Duration::from_millis(500)
+                        {
+                            sleep_ms = 12.0;
                         } else if now.duration_since(last_audio_rx) >= Duration::from_millis(24) {
                             let sil_frames = ((dt_sec * INTERNAL_SAMPLE_RATE as f32).round()
                                 as usize)
@@ -1888,7 +1924,7 @@ impl AudioEngine {
             }
 
             if pushed_audio
-                && self.visualizer_active.load(Ordering::Relaxed)
+                && vis_on
                 && now.duration_since(last_vis_publish) >= Duration::from_millis(12)
             {
                 analyzer.refresh_spectrum_and_scope();
@@ -1899,7 +1935,7 @@ impl AudioEngine {
                 last_vis_publish = now;
             }
 
-            timer.sleep_ms(3.0);
+            timer.sleep_ms(sleep_ms);
         }
     }
 

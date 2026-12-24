@@ -14,7 +14,37 @@ use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, W
 
 pub const INTERNAL_SAMPLE_RATE: u32 = 48_000;
 const RING_CAPACITY_SAMPLES: usize = 48_000 * 4; // 1.0 sec stereo safety ring for bursty Bluetooth A2DP
+const MAX_CAPTURE_PACKET_FRAMES: usize = 4800; // 100 ms @ 48 kHz (38.4 KB stereo / 19.2 KB mono)
+const MAX_CAPTURE_BACKLOG_FLOATS: usize = MAX_CAPTURE_PACKET_FRAMES * 2; // 9,600 stereo f32 samples (38.4 KB hard cap)
+const MAX_CAPTURE_PACKETS_PER_WAKE: usize = 64;
 const MIC_MAX_DEQUE_BYTES: usize = 480 * 4 * 6; // 60 ms max mic capture backlog cap (`ENG-M3`)
+
+/// Decode even stereo pairs of LE-f32 samples into `out` while strictly bounding backlog
+/// length (and preventing `Vec::capacity()` from ever exceeding `max_floats`).
+fn append_le_f32_bounded(raw_bytes: &[u8], out: &mut Vec<f32>, max_floats: usize) {
+    let cap = max_floats & !1;
+    let incoming = (raw_bytes.len() / 4) & !1;
+    if cap == 0 || incoming == 0 {
+        return;
+    }
+    if incoming >= cap {
+        let start_byte = (incoming - cap) * 4;
+        let end_byte = start_byte + cap * 4;
+        out.clear();
+        for chunk in raw_bytes[start_byte..end_byte].as_chunks::<4>().0 {
+            out.push(f32::from_le_bytes(*chunk));
+        }
+        return;
+    }
+    if out.len() + incoming > cap {
+        let drop_count = (out.len() + incoming - cap).min(out.len()) & !1;
+        out.drain(..drop_count);
+    }
+    let end_byte = incoming * 4;
+    for chunk in raw_bytes[..end_byte].as_chunks::<4>().0 {
+        out.push(f32::from_le_bytes(*chunk));
+    }
+}
 
 /// Fast contiguous LE-f32 decode from a WASAPI byte deque (`ENG-L1`: avoids 4x pop_front per sample).
 fn decode_f32_from_deque(deque: &mut VecDeque<u8>, count: usize, out: &mut Vec<f32>) {
@@ -215,8 +245,8 @@ fn run_process_loopback_loop(
         .start_stream()
         .map_err(|e| format!("start_stream: {e}"))?;
 
-    let mut raw_deque: VecDeque<u8> = VecDeque::with_capacity(480 * 8 * 8);
-    let mut f32_buf: Vec<f32> = Vec::with_capacity(4096);
+    let mut packet_buf: Vec<u8> = vec![0u8; MAX_CAPTURE_PACKET_FRAMES * 8];
+    let mut f32_buf: Vec<f32> = Vec::with_capacity(MAX_CAPTURE_BACKLOG_FLOATS);
     let mut rule_rev = shared_rule.current_rev();
 
     while !stop.load(Ordering::Relaxed) {
@@ -225,21 +255,36 @@ fn run_process_loopback_loop(
             pipeline.update_rule((*rule_arc).clone());
         }
 
-        loop {
+        f32_buf.clear();
+        for _ in 0..MAX_CAPTURE_PACKETS_PER_WAKE {
             match capture_client.get_next_packet_size() {
                 Ok(Some(frames)) if frames > 0 => {
-                    capture_client
-                        .read_from_device_to_deque(&mut raw_deque)
-                        .map_err(|e| format!("read_from_device: {e}"))?;
+                    match capture_client.read_from_device(&mut packet_buf) {
+                        Ok((0, _)) => break,
+                        Ok((frames_read, _)) => {
+                            let bytes = (frames_read as usize)
+                                .saturating_mul(8)
+                                .min(packet_buf.len());
+                            append_le_f32_bounded(
+                                &packet_buf[..bytes],
+                                &mut f32_buf,
+                                MAX_CAPTURE_BACKLOG_FLOATS,
+                            );
+                        }
+                        Err(wasapi::WasapiError::DataLengthTooShort { .. }) => {
+                            // `read_from_device` already called `ReleaseBuffer`, dropping oversized
+                            // post-sleep silent gap packets with zero heap allocation.
+                            f32_buf.clear();
+                        }
+                        Err(e) => return Err(format!("read_from_device: {e}")),
+                    }
                 }
                 Ok(_) => break,
                 Err(e) => return Err(format!("get_next_packet_size: {e}")),
             }
         }
 
-        let even_floats = (raw_deque.len() / 4) & !1;
-        if even_floats > 0 {
-            decode_f32_from_deque(&mut raw_deque, even_floats, &mut f32_buf);
+        if !f32_buf.is_empty() {
             pipeline.process_interleaved_stereo(&mut f32_buf);
             duck_bits.store(pipeline.max_unmask_duck_db().to_bits(), Ordering::Relaxed);
 
@@ -305,24 +350,37 @@ fn run_endpoint_loopback_loop(
         .start_stream()
         .map_err(|e| format!("start_stream: {e}"))?;
 
-    let mut raw_deque: VecDeque<u8> = VecDeque::with_capacity(480 * 8 * 8);
-    let mut f32_buf: Vec<f32> = Vec::with_capacity(4096);
+    let mut packet_buf: Vec<u8> = vec![0u8; MAX_CAPTURE_PACKET_FRAMES * 8];
+    let mut f32_buf: Vec<f32> = Vec::with_capacity(MAX_CAPTURE_BACKLOG_FLOATS);
 
     while !stop.load(Ordering::Relaxed) {
-        loop {
+        f32_buf.clear();
+        for _ in 0..MAX_CAPTURE_PACKETS_PER_WAKE {
             match capture_client.get_next_packet_size() {
                 Ok(Some(frames)) if frames > 0 => {
-                    capture_client
-                        .read_from_device_to_deque(&mut raw_deque)
-                        .map_err(|e| format!("read_from_device: {e}"))?;
+                    match capture_client.read_from_device(&mut packet_buf) {
+                        Ok((0, _)) => break,
+                        Ok((frames_read, _)) => {
+                            let bytes = (frames_read as usize)
+                                .saturating_mul(8)
+                                .min(packet_buf.len());
+                            append_le_f32_bounded(
+                                &packet_buf[..bytes],
+                                &mut f32_buf,
+                                MAX_CAPTURE_BACKLOG_FLOATS,
+                            );
+                        }
+                        Err(wasapi::WasapiError::DataLengthTooShort { .. }) => {
+                            f32_buf.clear();
+                        }
+                        Err(e) => return Err(format!("read_from_device: {e}")),
+                    }
                 }
                 Ok(_) => break,
                 Err(e) => return Err(format!("get_next_packet_size: {e}")),
             }
         }
-        let even_floats = (raw_deque.len() / 4) & !1;
-        if even_floats > 0 {
-            decode_f32_from_deque(&mut raw_deque, even_floats, &mut f32_buf);
+        if !f32_buf.is_empty() {
             let mut peak = 0.0f32;
             for &s in &f32_buf {
                 peak = peak.max(s.abs());
@@ -1041,6 +1099,7 @@ fn run_mic_active_session(
         .start_stream()
         .map_err(|e| format!("mic start: {e}"))?;
 
+    let mut packet_buf: Vec<u8> = vec![0u8; MAX_CAPTURE_PACKET_FRAMES * 4];
     let mut raw_deque: VecDeque<u8> = VecDeque::with_capacity(480 * 4 * 8);
     let mut mono_buf: Vec<f32> = Vec::with_capacity(480);
     let mut stereo_bytes: Vec<u8> = Vec::with_capacity(480 * 8);
@@ -1058,23 +1117,34 @@ fn run_mic_active_session(
             processor.update_config((*cfg).clone());
         }
 
-        // Drain ALL queued WASAPI capture packets (`ENG-M3`: eliminates unbounded latency growth!)
-        loop {
+        // Drain queued WASAPI capture packets with strict per-packet and wake bounds (`ENG-M3`).
+        for _ in 0..MAX_CAPTURE_PACKETS_PER_WAKE {
             match capture.get_next_packet_size() {
-                Ok(Some(frames)) if frames > 0 => {
-                    if capture.read_from_device_to_deque(&mut raw_deque).is_err() {
-                        break;
+                Ok(Some(frames)) if frames > 0 => match capture.read_from_device(&mut packet_buf) {
+                    Ok((0, _)) => break,
+                    Ok((frames_read, _)) => {
+                        let bytes = (frames_read as usize)
+                            .saturating_mul(4)
+                            .min(packet_buf.len());
+                        raw_deque.extend(&packet_buf[..bytes]);
                     }
-                }
+                    Err(wasapi::WasapiError::DataLengthTooShort { .. }) => {
+                        raw_deque.clear();
+                    }
+                    Err(_) => break,
+                },
                 Ok(_) => break,
                 Err(_) => break,
             }
         }
 
-        // Hard ceiling on capture deque so latency can never creep upwards
+        // Hard ceiling on capture deque so latency and heap capacity can never creep upwards
         if raw_deque.len() > MIC_MAX_DEQUE_BYTES {
             let excess = (raw_deque.len() - 480 * 4 * 2) & !3;
             raw_deque.drain(..excess);
+        }
+        if raw_deque.capacity() > MIC_MAX_DEQUE_BYTES * 4 {
+            raw_deque.shrink_to(MIC_MAX_DEQUE_BYTES);
         }
 
         // Process ALL available 480-sample chunks in one wakeup (`ENG-M3`)
@@ -1106,4 +1176,57 @@ fn run_mic_active_session(
         let _ = ac.stop_stream();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn floats_to_le_bytes(vals: &[f32]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(vals.len() * 4);
+        for &v in vals {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn append_le_f32_bounded_preserves_order_and_stereo_alignment() {
+        let mut buf: Vec<f32> = Vec::with_capacity(8);
+        let b1 = floats_to_le_bytes(&[1.0, 2.0, 3.0, 4.0]);
+        append_le_f32_bounded(&b1, &mut buf, 8);
+        assert_eq!(buf, vec![1.0, 2.0, 3.0, 4.0]);
+
+        // Pushing 6 floats into a 4-left / 8-cap buffer drops oldest stereo pair (1.0, 2.0)
+        let b2 = floats_to_le_bytes(&[5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
+        append_le_f32_bounded(&b2, &mut buf, 8);
+        assert_eq!(buf, vec![3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
+        assert!(buf.capacity() <= 8);
+
+        // Odd trailing float ignored so stereo L/R channels stay aligned
+        let b3 = floats_to_le_bytes(&[11.0, 12.0, 99.0]);
+        append_le_f32_bounded(&b3, &mut buf, 8);
+        assert_eq!(buf, vec![5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0]);
+        assert!(buf.capacity() <= 8);
+    }
+
+    #[test]
+    fn append_le_f32_bounded_caps_oversized_burst_without_growing_capacity() {
+        let mut buf: Vec<f32> = Vec::with_capacity(MAX_CAPTURE_BACKLOG_FLOATS);
+        let burst: Vec<f32> = (0..(MAX_CAPTURE_BACKLOG_FLOATS * 3))
+            .map(|i| i as f32)
+            .collect();
+        let bytes = floats_to_le_bytes(&burst);
+        append_le_f32_bounded(&bytes, &mut buf, MAX_CAPTURE_BACKLOG_FLOATS);
+        assert_eq!(buf.len(), MAX_CAPTURE_BACKLOG_FLOATS);
+        assert_eq!(buf.capacity(), MAX_CAPTURE_BACKLOG_FLOATS);
+        assert_eq!(
+            buf[0],
+            (MAX_CAPTURE_BACKLOG_FLOATS * 2) as f32
+        );
+        assert_eq!(
+            buf[MAX_CAPTURE_BACKLOG_FLOATS - 1],
+            (MAX_CAPTURE_BACKLOG_FLOATS * 3 - 1) as f32
+        );
+    }
 }

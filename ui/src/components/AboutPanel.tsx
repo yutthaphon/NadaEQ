@@ -51,7 +51,7 @@ SOFTWARE.`;
 
 const FALLBACK_ABOUT: AppAboutInfo = {
   product_name: 'NadaEQ Studio',
-  version: '1.3.2',
+  version: '1.3.3',
   author: 'Yutthaphon Inchaiya',
   copyright: 'Copyright (c) 2026 Yutthaphon Inchaiya',
   license: 'MIT License',

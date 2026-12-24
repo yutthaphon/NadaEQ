@@ -24,12 +24,17 @@ pub struct ActiveAudioProcess {
     pub peak_level: f32,
 }
 
+const PROC_REFRESH_INTERVAL: Duration = Duration::from_millis(2000);
+
 /// Scans all active Windows WASAPI playback sessions and resolves each session's PID to its
 /// root process PID + persistent `.exe` executable name (excluding NadaEQ itself and PID 0).
 pub struct SessionScanner {
     sys: Option<System>,
     self_pid: u32,
     last_audible: HashMap<String, Instant>,
+    last_proc_refresh: Option<Instant>,
+    cached_pid_root_map: HashMap<u32, u32>,
+    pid_map_dirty: bool,
     /// Saved baseline `(orig_volume, orig_muted)` per PID before PassiveMonitor touches Windows Mixer (`AUX-M7`)
     os_baselines: HashMap<u32, (f32, bool)>,
 }
@@ -47,19 +52,37 @@ impl SessionScanner {
             sys: System::new_with_specifics(refresh).ok(),
             self_pid: std::process::id(),
             last_audible: HashMap::new(),
+            last_proc_refresh: None,
+            cached_pid_root_map: HashMap::new(),
+            pid_map_dirty: false,
             os_baselines: HashMap::new(),
         }
     }
 
-    /// Scan active sessions on a specific endpoint ID (or all active render endpoints if `None`).
-    pub fn scan_active_processes(&mut self, target_device_id: Option<&str>) -> Vec<ActiveAudioProcess> {
-        let _ = wasapi::initialize_mta();
+    fn refresh_sys_and_map(&mut self, now: Instant) {
         if let Some(ref mut sys) = self.sys {
             sys.refresh_processes_specifics(
                 sysinfo::ProcessesToUpdate::All,
                 true,
                 ProcessRefreshKind::nothing(),
             );
+        }
+        self.cached_pid_root_map = self.compute_pid_root_map();
+        self.last_proc_refresh = Some(now);
+        self.pid_map_dirty = true;
+    }
+
+    /// Scan active sessions on a specific endpoint ID (or all active render endpoints if `None`).
+    pub fn scan_active_processes(&mut self, target_device_id: Option<&str>) -> Vec<ActiveAudioProcess> {
+        let _ = wasapi::initialize_mta();
+        let now = Instant::now();
+        let mut refreshed_this_tick = false;
+        if self
+            .last_proc_refresh
+            .is_none_or(|t| now.duration_since(t) >= PROC_REFRESH_INTERVAL)
+        {
+            self.refresh_sys_and_map(now);
+            refreshed_this_tick = true;
         }
 
         let Ok(enumerator) = DeviceEnumerator::new() else {
@@ -79,7 +102,6 @@ impl SessionScanner {
         };
 
         // Deduplicate by lowercase exe_name (merging multiple browser tabs / subprocesses into one root app)
-        let now = Instant::now();
         self.last_audible
             .retain(|_, t| now.duration_since(*t) < Duration::from_secs(10));
         let mut by_exe: HashMap<String, ActiveAudioProcess> = HashMap::new();
@@ -103,6 +125,15 @@ impl SessionScanner {
                 let session_pid = ctrl.get_process_id().unwrap_or(0);
                 if session_pid == 0 || session_pid == self_pid_guard(self.self_pid) {
                     continue;
+                }
+                if !refreshed_this_tick
+                    && self
+                        .sys
+                        .as_ref()
+                        .is_some_and(|sys| sys.process(Pid::from_u32(session_pid)).is_none())
+                {
+                    self.refresh_sys_and_map(now);
+                    refreshed_this_tick = true;
                 }
                 let peak = ctrl
                     .get_audiometerinformation()
@@ -187,9 +218,27 @@ impl SessionScanner {
         list
     }
 
+    /// Return the updated `session_pid -> root_pid` map if refreshed since the last call.
+    pub fn take_updated_pid_root_map(&mut self) -> Option<HashMap<u32, u32>> {
+        if self.pid_map_dirty {
+            self.pid_map_dirty = false;
+            Some(self.cached_pid_root_map.clone())
+        } else {
+            None
+        }
+    }
+
     /// Build a lightweight `session_pid -> root_pid` map for the 60 Hz `FastMeterPoller`
     /// so high-FPS per-app metering never has to invoke `sysinfo` process refreshes.
     pub fn build_pid_root_map(&self) -> HashMap<u32, u32> {
+        if !self.cached_pid_root_map.is_empty() {
+            self.cached_pid_root_map.clone()
+        } else {
+            self.compute_pid_root_map()
+        }
+    }
+
+    fn compute_pid_root_map(&self) -> HashMap<u32, u32> {
         let mut map = HashMap::new();
         let Some(ref sys) = self.sys else {
             return map;

@@ -1,4 +1,5 @@
 import React, { useRef } from 'react';
+import { useI18n } from '../i18n';
 
 interface RotaryKnobProps {
   label: string;
@@ -53,6 +54,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   formatValue,
   onChange,
 }) => {
+  const { t } = useI18n();
   const dragRef = useRef<{ startY: number; startVal: number } | null>(null);
 
   const safeRange = Math.max(1e-6, max - min);
@@ -152,7 +154,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
         aria-valuemax={max}
         aria-valuenow={value}
         aria-valuetext={displayVal}
-        title={`${label}: ${displayVal} (ลากขึ้น/ลง, เลื่อนเมาส์ หรือดับเบิลคลิกเพื่อรีเซ็ต)`}
+        title={t('fx.knobTooltip', { label, value: displayVal })}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

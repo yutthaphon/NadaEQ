@@ -13,6 +13,8 @@ import {
   VolumeX,
   Waves,
 } from 'lucide-react';
+import { useI18n } from '../i18n';
+import { formatDeviceName, formatPresetName } from '../i18n/formatters';
 import { exportApoTxt, fitFrCsvToHarman, importApoTxt } from '../ipc/bridge';
 import { EqGraphInteractive } from '../renderers/EqGraphInteractive';
 import {
@@ -69,6 +71,7 @@ export const EqStudioPanel: React.FC<Props> = ({
   onSetMasterMute,
   frameRef,
 }) => {
+  const { t } = useI18n();
   const [selectedBandId, setSelectedBandId] = useState<number | null>(1);
   const [draggingSysVol, setDraggingSysVol] = useState<number | null>(null);
   const isSysVolDraggingRef = useRef(false);
@@ -206,7 +209,7 @@ export const EqStudioPanel: React.FC<Props> = ({
     try {
       const txt = await exportApoTxt(currentEq);
       setApoText(txt);
-      setApoStatus('Exported Equalizer APO .txt ready to copy.');
+      setApoStatus(t('studio.apoExportReady'));
       setApoModalOpen(true);
     } catch (e) {
       setApoStatus(String(e));
@@ -235,15 +238,15 @@ export const EqStudioPanel: React.FC<Props> = ({
     try {
       const parsed = await importApoTxt('Imported APO', apoText);
       applyPinned(parsed);
-      setApoStatus(`Imported ${parsed.bands.length} bands successfully!`);
+      setApoStatus(t('studio.apoImported', { count: parsed.bands.length }));
     } catch {
       // Try Squig.link CSV curve fitting automatically if not APO format
       try {
         const fitted = await fitFrCsvToHarman('Fitted Harman CSV', apoText, 0, 0);
         applyPinned(fitted);
-        setApoStatus('Fitted raw Frequency Response CSV to Harman target (10 bands)!');
+        setApoStatus(t('studio.apoFitted'));
       } catch (err) {
-        setApoStatus(`Parse failed: ${String(err)}`);
+        setApoStatus(t('studio.apoParseFailed', { error: String(err) }));
       }
     }
   };
@@ -271,21 +274,21 @@ export const EqStudioPanel: React.FC<Props> = ({
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <AlertTriangle size={14} style={{ color: '#fbbf24' }} />
-              อุปกรณ์หรือแอปที่เลือกไว้ไม่พบในระบบแล้ว (หยุดการแก้ไขเพื่อป้องกันการเขียนทับโปรไฟล์อื่น)
+              {t('banners.targetMissingDeviceOrApp')}
             </span>
             {primaryDevId && (
               <button
                 className="btn btn-sm btn-primary"
                 onClick={() => onSelectTarget({ kind: 'device', id: primaryDevId })}
               >
-                Switch to Primary
+                {t('common.switchToPrimary')}
               </button>
             )}
           </div>
         )}
         <div className="panel-header" style={{ flexWrap: 'wrap' }}>
           <div className="panel-title-group" style={{ flexWrap: 'wrap' }}>
-            <h2 className="panel-title">EQ Studio</h2>
+            <h2 className="panel-title">{t('studio.title')}</h2>
 
             {/* Target Scope Switcher: Per-Device Master vs Per-App */}
             <select
@@ -297,19 +300,19 @@ export const EqStudioPanel: React.FC<Props> = ({
                 else onSelectTarget({ kind: 'app', exeKey: v.slice(4) });
               }}
             >
-              <optgroup label="Per-Device Master EQ">
+              <optgroup label={t('studio.groupMasterEq')}>
                 {snapshot.devices
                   .filter((d) => !d.is_designated_sink)
                   .map((d) => (
                     <option key={d.device_id} value={`dev:${d.device_id}`}>
-                      Master: {d.friendly_name}
+                      {t('studio.masterOption', { name: formatDeviceName(d.device_id, d.friendly_name, t) })}
                     </option>
                   ))}
               </optgroup>
-              <optgroup label="Per-App EQ">
+              <optgroup label={t('studio.groupAppEq')}>
                 {snapshot.active_apps.map((a) => (
                   <option key={a.exe_name} value={`app:${a.exe_name.toLowerCase()}`}>
-                    App: {a.display_name} ({a.exe_name})
+                    {t('studio.appOption', { name: a.display_name, exe: a.exe_name })}
                   </option>
                 ))}
               </optgroup>
@@ -323,7 +326,11 @@ export const EqStudioPanel: React.FC<Props> = ({
                   className={`btn btn-sm ${currentEq.mode === m ? 'btn-primary' : ''}`}
                   onClick={() => pushEq({ ...currentEq, mode: m })}
                 >
-                  {m === 'parametric' ? 'Parametric 24' : m === 'graphic10' ? '10-Band' : '31-Band'}
+                  {m === 'parametric'
+                    ? t('studio.modeParametric')
+                    : m === 'graphic10'
+                      ? t('studio.modeGraphic10')
+                      : t('studio.modeGraphic31')}
                 </button>
               ))}
             </div>
@@ -333,16 +340,16 @@ export const EqStudioPanel: React.FC<Props> = ({
               <button
                 className={`btn btn-sm ${(currentEq.phase_mode ?? 'minimum_phase') === 'minimum_phase' ? 'btn-safe active' : ''}`}
                 onClick={() => pushEq({ ...currentEq, phase_mode: 'minimum_phase' })}
-                title="Zero-Latency Cytomic SVF Minimum-Phase EQ (เหมาะสำหรับเล่นเกม / ดูหนัง)"
+                title={t('studio.minPhaseTooltip')}
               >
-                Min-Phase (0ms)
+                {t('studio.minPhase')}
               </button>
               <button
                 className={`btn btn-sm ${currentEq.phase_mode === 'linear_phase' ? 'btn-primary' : ''}`}
                 onClick={() => pushEq({ ...currentEq, phase_mode: 'linear_phase' })}
-                title="1025-Tap Symmetric Linear-Phase FIR EQ (0° Phase Distortion สำหรับฟังเพลง Mastering)"
+                title={t('studio.linearPhaseTooltip')}
               >
-                Linear-Phase FIR
+                {t('studio.linearPhase')}
               </button>
             </div>
           </div>
@@ -357,10 +364,10 @@ export const EqStudioPanel: React.FC<Props> = ({
                 if (found) pushEq({ ...found, mode: currentEq.mode });
               }}
             >
-              <option value="">Presets...</option>
+              <option value="">{t('studio.presetsPlaceholder')}</option>
               {factoryPresets.map((p) => (
                 <option key={p.name} value={p.name}>
-                  {p.name}
+                  {formatPresetName(p.name, t)}
                 </option>
               ))}
             </select>
@@ -370,26 +377,26 @@ export const EqStudioPanel: React.FC<Props> = ({
               className={`btn btn-sm ${currentSlot === 'a' ? 'btn-primary' : ''}`}
               onClick={() => pushSlot('a')}
             >
-              Slot A
+              {t('studio.slotA')}
             </button>
             <button
               className={`btn btn-sm ${currentSlot === 'b' ? 'btn-primary' : ''}`}
               onClick={() => pushSlot('b')}
             >
-              Slot B
+              {t('studio.slotB')}
             </button>
 
             <button
               className={`btn btn-sm btn-danger ${currentEq.bypassed ? 'active' : ''}`}
               onClick={() => pushEq({ ...currentEq, bypassed: !currentEq.bypassed })}
             >
-              {currentEq.bypassed ? 'Bypassed' : 'Active'}
+              {currentEq.bypassed ? t('common.bypassed') : t('common.active')}
             </button>
 
-            <button className="btn btn-sm" onClick={() => setApoModalOpen(!apoModalOpen)} title="Import Equalizer APO .txt / Squig.link CSV">
-              <Upload size={11} /> APO / CSV
+            <button className="btn btn-sm" onClick={() => setApoModalOpen(!apoModalOpen)} title={t('studio.apoCsvTooltip')}>
+              <Upload size={11} /> {t('studio.apoCsvBtn')}
             </button>
-            <button className="btn btn-sm" onClick={handleExportApo} title="Export Equalizer APO .txt">
+            <button className="btn btn-sm" onClick={handleExportApo} title={t('studio.exportApoTooltip')}>
               <Download size={11} />
             </button>
           </div>
@@ -426,7 +433,7 @@ export const EqStudioPanel: React.FC<Props> = ({
               {selectedBand ? (
                 <>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span className="pill-badge accent mono">BAND #{selectedBand.id}</span>
+                    <span className="pill-badge accent mono">{t('studio.bandBadge', { id: selectedBand.id })}</span>
 
                     <select
                       className="studio-select"
@@ -442,15 +449,15 @@ export const EqStudioPanel: React.FC<Props> = ({
                         })
                       }
                     >
-                      <option value="peaking">Peaking (Bell)</option>
-                      <option value="low_shelf">Low Shelf</option>
-                      <option value="high_shelf">High Shelf</option>
-                      <option value="low_pass">Low Pass</option>
-                      <option value="high_pass">High Pass</option>
-                      <option value="notch">Notch</option>
-                      <option value="band_pass">Band Pass</option>
-                      <option value="tilt">Tilt EQ</option>
-                      <option value="all_pass">All-Pass (Phase Align)</option>
+                      <option value="peaking">{t('studio.filterPeaking')}</option>
+                      <option value="low_shelf">{t('studio.filterLowShelf')}</option>
+                      <option value="high_shelf">{t('studio.filterHighShelf')}</option>
+                      <option value="low_pass">{t('studio.filterLowPass')}</option>
+                      <option value="high_pass">{t('studio.filterHighPass')}</option>
+                      <option value="notch">{t('studio.filterNotch')}</option>
+                      <option value="band_pass">{t('studio.filterBandPass')}</option>
+                      <option value="tilt">{t('studio.filterTilt')}</option>
+                      <option value="all_pass">{t('studio.filterAllPass')}</option>
                     </select>
 
                     {(selectedBand.filter_type === 'low_pass' ||
@@ -471,16 +478,16 @@ export const EqStudioPanel: React.FC<Props> = ({
                         }
                       >
                         <option value="db12">
-                          {selectedBand.filter_type === 'all_pass' ? '180° (1 Stage)' : '12 dB/oct'}
+                          {selectedBand.filter_type === 'all_pass' ? t('studio.allPassStage1') : t('studio.slope12')}
                         </option>
                         <option value="db24">
-                          {selectedBand.filter_type === 'all_pass' ? '360° (2 Stages)' : '24 dB/oct'}
+                          {selectedBand.filter_type === 'all_pass' ? t('studio.allPassStage2') : t('studio.slope24')}
                         </option>
                         <option value="db36">
-                          {selectedBand.filter_type === 'all_pass' ? '540° (3 Stages)' : '36 dB/oct'}
+                          {selectedBand.filter_type === 'all_pass' ? t('studio.allPassStage3') : t('studio.slope36')}
                         </option>
                         <option value="db48">
-                          {selectedBand.filter_type === 'all_pass' ? '720° (4 Stages)' : '48 dB/oct'}
+                          {selectedBand.filter_type === 'all_pass' ? t('studio.allPassStage4') : t('studio.slope48')}
                         </option>
                       </select>
                     )}
@@ -559,7 +566,7 @@ export const EqStudioPanel: React.FC<Props> = ({
                       className={`btn btn-sm btn-warn ${currentEq.solo_band_id === selectedBand.id ? 'active' : ''}`}
                       disabled={targetMissing}
                       aria-pressed={currentEq.solo_band_id === selectedBand.id}
-                      aria-label={`Hold to solo Band ${selectedBand.id}`}
+                      aria-label={t('studio.holdSoloAria', { id: selectedBand.id })}
                       onPointerDown={(e) => {
                         e.currentTarget.setPointerCapture(e.pointerId);
                         pushEq({ ...currentEq, solo_band_id: selectedBand.id });
@@ -596,22 +603,22 @@ export const EqStudioPanel: React.FC<Props> = ({
                           pushEq({ ...currentEq, solo_band_id: null });
                         }
                       }}
-                      title="กดค้าง (เมาส์หรือ Space/Enter) เพื่อฟังเฉพาะความถี่ย่านนี้ (Band Solo)"
+                      title={t('studio.holdSoloTooltip')}
                     >
-                      Hold Solo
+                      {t('studio.holdSolo')}
                     </button>
                     <button
                       className="btn btn-sm"
                       disabled={targetMissing || currentEq.bands.length >= 24}
-                      aria-label="Add Parametric EQ Band"
+                      aria-label={t('studio.addBandAria')}
                       onClick={handleAddBand}
                     >
-                      <Plus size={11} /> Add
+                      <Plus size={11} /> {t('common.add')}
                     </button>
                     <button
                       className="btn btn-sm btn-danger"
                       disabled={targetMissing}
-                      aria-label={`Delete Band ${selectedBand.id}`}
+                      aria-label={t('studio.deleteBandAria', { id: selectedBand.id })}
                       onClick={() => {
                         pushEq({
                           ...currentEq,
@@ -628,14 +635,14 @@ export const EqStudioPanel: React.FC<Props> = ({
                 </>
               ) : (
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 8 }}>
-                  <span className="panel-subtitle">คลิกบนกราฟหรือกดปุ่ม Add Band เพื่อเพิ่มจุด EQ แรก</span>
+                  <span className="panel-subtitle">{t('studio.emptyBandsHint')}</span>
                   <button
                     className="btn btn-sm btn-primary"
                     disabled={targetMissing}
-                    aria-label="Add Parametric EQ Band"
+                    aria-label={t('studio.addBandAria')}
                     onClick={handleAddBand}
                   >
-                    <Plus size={11} /> Add Band
+                    <Plus size={11} /> {t('studio.addBandBtn')}
                   </button>
                 </div>
               )}
@@ -685,10 +692,10 @@ export const EqStudioPanel: React.FC<Props> = ({
         {/* Preamp, Auto-Gain & Safety Limiter Strip */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 10, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="panel-subtitle">Preamp</span>
+            <span className="panel-subtitle">{t('studio.preamp')}</span>
             <input
               type="range"
-              aria-label="EQ Preamp Gain in dB"
+              aria-label={t('studio.preampAria')}
               className="studio-slider"
               style={{ width: 120 }}
               min={-18}
@@ -709,13 +716,13 @@ export const EqStudioPanel: React.FC<Props> = ({
               className={`btn btn-sm ${currentEq.auto_gain ? 'btn-primary' : ''}`}
               onClick={() => pushEq({ ...currentEq, auto_gain: !currentEq.auto_gain })}
             >
-              Auto-Gain Trim
+              {t('studio.autoGainTrim')}
             </button>
             <button
               className={`btn btn-sm ${currentEq.limiter_enabled ? 'btn-safe active' : ''}`}
               onClick={() => pushEq({ ...currentEq, limiter_enabled: !currentEq.limiter_enabled })}
             >
-              Brickwall Safety Limiter ({currentEq.limiter_ceiling_db} dB)
+              {t('studio.limiter', { ceiling: currentEq.limiter_ceiling_db })}
             </button>
             <button
               className="btn btn-sm"
@@ -729,7 +736,7 @@ export const EqStudioPanel: React.FC<Props> = ({
                 })
               }
             >
-              <RotateCcw size={11} /> Reset Flat
+              <RotateCcw size={11} /> {t('common.resetFlat')}
             </button>
           </div>
         </div>
@@ -739,7 +746,7 @@ export const EqStudioPanel: React.FC<Props> = ({
           <div style={{ marginTop: 10, padding: 10, background: 'var(--bg-inset)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
               <span style={{ fontWeight: 600, fontSize: 12 }}>
-                Import / Export Equalizer APO (.txt) หรือ Squig.link FR Measurement (.csv)
+                {t('studio.apoDrawerTitle')}
               </span>
               <span className="mono" style={{ fontSize: 11, color: 'var(--sig-accent)' }}>{apoStatus}</span>
             </div>
@@ -747,16 +754,16 @@ export const EqStudioPanel: React.FC<Props> = ({
               className="studio-textarea mono"
               rows={5}
               style={{ width: '100%' }}
-              placeholder={'Preamp: -4.2 dB\nFilter 1: ON PK Fc 105 Hz Gain 4.0 dB Q 0.71'}
+              placeholder={t('studio.apoPlaceholder')}
               value={apoText}
               onChange={(e) => setApoText(e.target.value)}
             />
             <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
               <button className="btn btn-sm btn-primary" onClick={handleImportApo}>
-                Parse & Apply Curve
+                {t('studio.apoParseApply')}
               </button>
               <button className="btn btn-sm" onClick={() => setApoModalOpen(false)}>
-                Close
+                {t('common.close')}
               </button>
             </div>
           </div>
@@ -770,13 +777,13 @@ export const EqStudioPanel: React.FC<Props> = ({
           <div className="panel-header">
             <div className="panel-title-group">
               <Sparkles size={14} style={{ color: 'var(--sig-autoeq)' }} />
-              <h3 className="panel-title">Real-Time Adaptive AutoEQ</h3>
+              <h3 className="panel-title">{t('studio.autoeqTitle')}</h3>
             </div>
             <button
               className={`btn btn-sm ${currentAutoEq.enabled ? 'btn-safe active' : ''}`}
               onClick={() => pushAutoEq({ ...currentAutoEq, enabled: !currentAutoEq.enabled })}
             >
-              {currentAutoEq.enabled ? 'LIVE ON' : 'OFF'}
+              {currentAutoEq.enabled ? t('studio.autoeqLiveOn') : t('common.off')}
             </button>
           </div>
 
@@ -789,11 +796,11 @@ export const EqStudioPanel: React.FC<Props> = ({
                   pushAutoEq({ ...currentAutoEq, target_style: e.target.value as TargetToneStyle })
                 }
               >
-                <option value="balanced">Balanced Studio</option>
-                <option value="vocal_clarity">Vocal Clarity</option>
-                <option value="warm_cinema">Warm Cinema</option>
-                <option value="fps_tactical">FPS Tactical</option>
-                <option value="custom_reference">Custom Reference</option>
+                <option value="balanced">{t('studio.autoeqBalanced')}</option>
+                <option value="vocal_clarity">{t('studio.autoeqVocal')}</option>
+                <option value="warm_cinema">{t('studio.autoeqCinema')}</option>
+                <option value="fps_tactical">{t('studio.autoeqFps')}</option>
+                <option value="custom_reference">{t('studio.autoeqCustom')}</option>
               </select>
 
               <select
@@ -803,15 +810,15 @@ export const EqStudioPanel: React.FC<Props> = ({
                   pushAutoEq({ ...currentAutoEq, speed: e.target.value as ResponseSpeed })
                 }
               >
-                <option value="smooth">Speed: Smooth (Music)</option>
-                <option value="medium">Speed: Medium</option>
-                <option value="fast">Speed: Fast (Voice/Clips)</option>
+                <option value="smooth">{t('studio.autoeqSpeedSmooth')}</option>
+                <option value="medium">{t('studio.autoeqSpeedMedium')}</option>
+                <option value="fast">{t('studio.autoeqSpeedFast')}</option>
               </select>
             </div>
 
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 3 }}>
-                <span>Intensity (Max ±{(currentAutoEq.intensity * 6).toFixed(1)} dB)</span>
+                <span>{t('studio.autoeqIntensity', { db: (currentAutoEq.intensity * 6).toFixed(1) })}</span>
                 <span className="mono">{Math.round(currentAutoEq.intensity * 100)}%</span>
               </div>
               <input
@@ -838,7 +845,7 @@ export const EqStudioPanel: React.FC<Props> = ({
                   })
                 }
               >
-                Smart Silence Freeze
+                {t('studio.autoeqSilenceFreeze')}
               </button>
 
               {!isAppMode && (
@@ -852,7 +859,9 @@ export const EqStudioPanel: React.FC<Props> = ({
                     }
                   }}
                 >
-                  {currentAutoEq.learning_reference ? 'Save Learned Ref' : 'Learn Reference Tone'}
+                  {currentAutoEq.learning_reference
+                    ? t('studio.autoeqSaveLearned')
+                    : t('studio.autoeqLearnRef')}
                 </button>
               )}
             </div>
@@ -865,9 +874,9 @@ export const EqStudioPanel: React.FC<Props> = ({
             <div className="panel-header">
               <div className="panel-title-group">
                 <Moon size={14} style={{ color: 'var(--sig-bass)' }} />
-                <h3 className="panel-title">Listening Comfort Suite</h3>
+                <h3 className="panel-title">{t('studio.comfortTitle')}</h3>
               </div>
-              <span className="panel-subtitle mono">Master Output</span>
+              <span className="panel-subtitle mono">{t('studio.comfortMasterOutput')}</span>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
@@ -881,7 +890,7 @@ export const EqStudioPanel: React.FC<Props> = ({
                     })
                   }
                 >
-                  Night Mode ({activeDeviceProfile.comfort.night_target_lufs} LUFS)
+                  {t('studio.comfortNightMode', { lufs: activeDeviceProfile.comfort.night_target_lufs })}
                 </button>
                 <button
                   className={`btn btn-sm ${activeDeviceProfile.comfort.dynamic_loudness_enabled ? 'btn-primary' : ''}`}
@@ -891,15 +900,15 @@ export const EqStudioPanel: React.FC<Props> = ({
                       dynamic_loudness_enabled: !activeDeviceProfile.comfort.dynamic_loudness_enabled,
                     })
                   }
-                  title="ชดเชยเบสและปลายแหลมอัตโนมัติตามหลัก Fletcher-Munson เมื่อหรี่เสียงเบา"
+                  title={t('studio.comfortDynamicLoudnessTooltip')}
                 >
-                  Dynamic Loudness
+                  {t('studio.comfortDynamicLoudness')}
                 </button>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <span style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <Ear size={12} /> Headphone Crossfeed
+                  <Ear size={12} /> {t('studio.comfortCrossfeed')}
                 </span>
                 <select
                   className="studio-select"
@@ -911,21 +920,21 @@ export const EqStudioPanel: React.FC<Props> = ({
                     })
                   }
                 >
-                  <option value="off">Off</option>
-                  <option value="light">Light (Natural)</option>
-                  <option value="medium">Medium (BS2B Studio)</option>
-                  <option value="strong">Strong (Anti-Fatigue)</option>
+                  <option value="off">{t('studio.comfortCrossfeedOff')}</option>
+                  <option value="light">{t('studio.comfortCrossfeedLight')}</option>
+                  <option value="medium">{t('studio.comfortCrossfeedMedium')}</option>
+                  <option value="strong">{t('studio.comfortCrossfeedStrong')}</option>
                 </select>
               </div>
 
               <div
                 style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
-                title="ระดับเสียง Master ซิงค์ตรงกับ Windows System Volume (0% หรือ Mute จะตัดเสียงเงียบสนิท และส่งค่าให้ Dynamic Loudness)"
+                title={t('studio.comfortSystemMasterTooltip')}
               >
                 <button
                   className={`btn btn-sm ${systemMuted || (draggingSysVol ?? systemVolume) <= 0.001 ? 'btn-danger active' : ''}`}
                   style={{ padding: '4px 6px' }}
-                  aria-label={systemMuted ? 'Unmute System Master' : 'Mute System Master'}
+                  aria-label={systemMuted ? t('studio.comfortUnmuteAria') : t('studio.comfortMuteAria')}
                   aria-pressed={systemMuted}
                   onClick={() => onSetMasterMute(!systemMuted)}
                 >
@@ -935,10 +944,10 @@ export const EqStudioPanel: React.FC<Props> = ({
                     <Volume2 size={12} />
                   )}
                 </button>
-                <span style={{ fontSize: 11, whiteSpace: 'nowrap' }}>System Master</span>
+                <span style={{ fontSize: 11, whiteSpace: 'nowrap' }}>{t('studio.comfortSystemMaster')}</span>
                 <input
                   type="range"
-                  aria-label="System Master Volume"
+                  aria-label={t('transport.systemMasterVolumeAria')}
                   className="studio-slider"
                   style={{ flex: 1 }}
                   min={0}
@@ -981,12 +990,12 @@ export const EqStudioPanel: React.FC<Props> = ({
                         : 'var(--text-primary)',
                   }}
                 >
-                  {systemMuted ? 'MUTE' : `${Math.round((draggingSysVol ?? systemVolume) * 100)}%`}
+                  {systemMuted ? t('studio.comfortMuteShort') : `${Math.round((draggingSysVol ?? systemVolume) * 100)}%`}
                 </span>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <span style={{ fontSize: 11 }}>Balance</span>
+                <span style={{ fontSize: 11 }}>{t('studio.comfortBalance')}</span>
                 <input
                   type="range"
                   className="studio-slider"
@@ -1011,7 +1020,7 @@ export const EqStudioPanel: React.FC<Props> = ({
                     })
                   }
                 >
-                  Mono
+                  {t('studio.comfortMono')}
                 </button>
               </div>
             </div>
@@ -1024,7 +1033,7 @@ export const EqStudioPanel: React.FC<Props> = ({
             <div className="panel-header">
               <div className="panel-title-group">
                 <Waves size={14} style={{ color: 'var(--sig-mid)' }} />
-                <h3 className="panel-title">Acoustic Convolution (IR)</h3>
+                <h3 className="panel-title">{t('studio.convTitle')}</h3>
               </div>
               <button
                 className={`btn btn-sm ${activeDeviceProfile.convolution.enabled ? 'btn-safe active' : ''}`}
@@ -1036,7 +1045,7 @@ export const EqStudioPanel: React.FC<Props> = ({
                   })
                 }
               >
-                {activeDeviceProfile.convolution.enabled ? 'ACTIVE' : 'OFF'}
+                {activeDeviceProfile.convolution.enabled ? t('common.active') : t('common.off')}
               </button>
             </div>
 
@@ -1052,14 +1061,14 @@ export const EqStudioPanel: React.FC<Props> = ({
                   })
                 }
               >
-                <option value="nearfield_studio">Built-in: Nearfield Studio Monitors</option>
-                <option value="warm_listening_room">Built-in: Warm Listening Room</option>
-                <option value="tight_vocal_booth">Built-in: Tight Vocal Booth</option>
+                <option value="nearfield_studio">{t('studio.convNearfield')}</option>
+                <option value="warm_listening_room">{t('studio.convWarmRoom')}</option>
+                <option value="tight_vocal_booth">{t('studio.convVocalBooth')}</option>
               </select>
 
               <input
                 className="studio-input mono"
-                placeholder="หรือวาง Path ไฟล์ .wav IR (เช่น C:\IR\studio.wav)"
+                placeholder={t('studio.convPathPlaceholder')}
                 value={activeDeviceProfile.convolution.file_path ?? ''}
                 onChange={(e) =>
                   pushConvolution({
@@ -1071,7 +1080,7 @@ export const EqStudioPanel: React.FC<Props> = ({
 
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 3 }}>
-                  <span>Wet / Dry Room Mix</span>
+                  <span>{t('studio.convWetDryMix')}</span>
                   <span className="mono">{Math.round(activeDeviceProfile.convolution.wet_mix * 100)}%</span>
                 </div>
                 <input

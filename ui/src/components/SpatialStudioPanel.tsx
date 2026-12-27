@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, FileAudio, Headphones, Orbit, Power, Radio } from 'lucide-react';
+import { useI18n, type TranslationKey } from '../i18n';
+import { formatDeviceName } from '../i18n/formatters';
 import { inspectHrtfFile } from '../ipc/bridge';
 import { RotaryKnob } from './RotaryKnob';
 import {
@@ -19,31 +21,31 @@ interface Props {
   onUpdateDeviceProfile: (profile: DeviceProfile) => void;
 }
 
-const HRTF_PROFILES: { id: HrtfProfile; label: string; desc: string }[] = [
+const HRTF_PROFILES: { id: HrtfProfile; labelKey: TranslationKey; descKey: TranslationKey }[] = [
   {
     id: 'kemar_standard',
-    label: 'KEMAR Reference',
-    desc: 'MIT KEMAR balanced spherical-head binaural response',
+    labelKey: 'spatial.profileKemarLabel',
+    descKey: 'spatial.profileKemarDesc',
   },
   {
     id: 'gaming_fps71',
-    label: 'Gaming FPS 7.1',
-    desc: 'Sharp rear/side footstep cues & tight low-reverb pinna imaging',
+    labelKey: 'spatial.profileFpsLabel',
+    descKey: 'spatial.profileFpsDesc',
   },
   {
     id: 'cinema_theater71',
-    label: 'Cinema Theater 7.1',
-    desc: 'Expansive Dolby-style surround stage with deep LFE warmth',
+    labelKey: 'spatial.profileCinemaLabel',
+    descKey: 'spatial.profileCinemaDesc',
   },
   {
     id: 'studio_reference',
-    label: 'Studio Nearfield',
-    desc: 'Natural ±30° nearfield speaker crosstalk for accurate mixing',
+    labelKey: 'spatial.profileStudioLabel',
+    descKey: 'spatial.profileStudioDesc',
   },
   {
     id: 'custom_sofa',
-    label: 'Custom .wav / .sofa HRIR',
-    desc: 'Load HeSuVi / KEMAR .wav HRIR or Uncompressed .sofa',
+    labelKey: 'spatial.profileCustomLabel',
+    descKey: 'spatial.profileCustomDesc',
   },
 ];
 
@@ -65,6 +67,7 @@ export const SpatialStudioPanel: React.FC<Props> = ({
   onSelectDevice,
   onUpdateDeviceProfile,
 }) => {
+  const { t } = useI18n();
   const [sofaStatus, setSofaStatus] = useState<string>('');
   const [sofaError, setSofaError] = useState<string>('');
 
@@ -96,7 +99,7 @@ export const SpatialStudioPanel: React.FC<Props> = ({
     const pinnedBinaural = binaural;
     const path = (pinnedBinaural.sofa_file_path ?? '').trim();
     if (!path) {
-      setSofaError('กรุณาระบุเส้นทางไฟล์ HeSuVi / KEMAR .wav HRIR หรือ Uncompressed .sofa');
+      setSofaError(t('spatial.hrirPathRequired'));
       setSofaStatus('');
       return;
     }
@@ -144,14 +147,14 @@ export const SpatialStudioPanel: React.FC<Props> = ({
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <AlertTriangle size={14} style={{ color: '#fbbf24' }} />
-              อุปกรณ์ที่เลือกไว้ไม่พบในระบบแล้ว (หยุดการแก้ไขเพื่อป้องกันการเขียนทับอุปกรณ์อื่น)
+              {t('banners.targetMissingDevice')}
             </span>
             {defaultPrimaryId && (
               <button
                 className="btn btn-sm btn-primary"
                 onClick={() => onSelectDevice(defaultPrimaryId)}
               >
-                Switch to Primary
+                {t('common.switchToPrimary')}
               </button>
             )}
           </div>
@@ -160,9 +163,9 @@ export const SpatialStudioPanel: React.FC<Props> = ({
           <div className="panel-title-group">
             <Orbit size={16} style={{ color: 'var(--sig-autoeq)' }} />
             <div>
-              <h2 className="panel-title">HRTF Virtual 7.1 Binaural Surround &amp; HRIR Spatial Studio</h2>
+              <h2 className="panel-title">{t('spatial.title')}</h2>
               <div className="panel-subtitle">
-                จำลองเวทีเสียงรอบทิศทาง 7.1 รอบศีรษะด้วย Woodworth ITD/ILD + Pinna Cues และรองรับไฟล์ HeSuVi / KEMAR .wav HRIR หรือ Uncompressed .sofa
+                {t('spatial.subtitle')}
               </div>
             </div>
           </div>
@@ -170,7 +173,7 @@ export const SpatialStudioPanel: React.FC<Props> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <select
               className="studio-select"
-              aria-label="Target Output Device for HRTF"
+              aria-label={t('spatial.targetAria')}
               value={resolvedDevId}
               onChange={(e) => onSelectDevice(e.target.value)}
             >
@@ -178,7 +181,7 @@ export const SpatialStudioPanel: React.FC<Props> = ({
                 .filter((d) => !d.is_designated_sink)
                 .map((d) => (
                   <option key={d.device_id} value={d.device_id}>
-                    Output: {d.friendly_name}
+                    {t('spatial.outputOption', { name: formatDeviceName(d.device_id, d.friendly_name, t) })}
                   </option>
                 ))}
             </select>
@@ -189,7 +192,7 @@ export const SpatialStudioPanel: React.FC<Props> = ({
               aria-pressed={binaural.virtual_71_enabled}
               onClick={() => patchBinaural({ virtual_71_enabled: !binaural.virtual_71_enabled })}
             >
-              <Radio size={12} /> {binaural.virtual_71_enabled ? 'Virtual 7.1 ON' : 'Stereo Binaural'}
+              <Radio size={12} /> {binaural.virtual_71_enabled ? t('spatial.virtual71On') : t('spatial.stereoBinaural')}
             </button>
 
             <button
@@ -198,23 +201,23 @@ export const SpatialStudioPanel: React.FC<Props> = ({
               aria-pressed={binaural.enabled}
               onClick={() => patchBinaural({ enabled: !binaural.enabled })}
             >
-              <Power size={13} /> {binaural.enabled ? 'HRTF ACTIVE' : 'HRTF OFF'}
+              <Power size={13} /> {binaural.enabled ? t('spatial.hrtfActive') : t('spatial.hrtfOff')}
             </button>
           </div>
         </div>
 
         <div className="fx-preset-bar">
           <span className="panel-subtitle mono" style={{ marginRight: 4 }}>
-            HRTF MODEL:
+            {t('spatial.modelLabel')}
           </span>
           {HRTF_PROFILES.map((p) => (
             <button
               key={p.id}
               className={`btn btn-sm ${binaural.profile === p.id ? 'btn-primary' : ''}`}
-              title={p.desc}
+              title={t(p.descKey)}
               onClick={() => patchBinaural({ enabled: true, profile: p.id })}
             >
-              {p.label}
+              {t(p.labelKey)}
             </button>
           ))}
         </div>
@@ -227,15 +230,15 @@ export const SpatialStudioPanel: React.FC<Props> = ({
           <div className="panel-header" style={{ marginBottom: 6 }}>
             <div className="panel-title-group">
               <Headphones size={14} style={{ color: 'var(--sig-autoeq)' }} />
-              <span className="panel-title">Virtual 7.1 Soundstage Radar</span>
+              <span className="panel-title">{t('spatial.radarTitle')}</span>
             </div>
             <span className={`pill-badge mono ${!off ? 'accent' : ''}`}>
-              {off ? 'BYPASSED' : binaural.virtual_71_enabled ? '7.1 CHANNELS' : '2.0 BINAURAL'}
+              {off ? t('common.bypassed') : binaural.virtual_71_enabled ? t('spatial.channels71') : t('spatial.channels20')}
             </span>
           </div>
 
           <div className="radar-svg-wrap">
-            <svg viewBox="0 0 220 220" width="210" height="210" aria-label="Virtual 7.1 Speaker Stage">
+            <svg viewBox="0 0 220 220" width="210" height="210" aria-label={t('spatial.radarAria')}>
               {/* Concentric Acoustic Distance Rings */}
               <circle cx="110" cy="110" r="88" fill="var(--bg-inset)" stroke="var(--border-hairline)" strokeWidth="1" />
               <circle cx="110" cy="110" r="62" fill="none" stroke="var(--border-hairline)" strokeDasharray="3 3" strokeWidth="1" />
@@ -314,7 +317,7 @@ export const SpatialStudioPanel: React.FC<Props> = ({
             </svg>
           </div>
           <div className="panel-subtitle mono" style={{ textAlign: 'center' }}>
-            ITD Model: Woodworth Sphere ({binaural.head_width_cm.toFixed(1)} cm) • Rear Pinna Notch 7.8 kHz
+            {t('spatial.itdSummary', { width: binaural.head_width_cm.toFixed(1) })}
           </div>
         </section>
 
@@ -323,14 +326,14 @@ export const SpatialStudioPanel: React.FC<Props> = ({
           <section className="rack-panel">
             <div className="panel-header">
               <div className="panel-title-group">
-                <h3 className="panel-title">Biometric Acoustic Tuning</h3>
+                <h3 className="panel-title">{t('spatial.biometricTitle')}</h3>
               </div>
-              <span className="panel-subtitle">ปรับขนาดศีรษะและมิติใบหูให้ตรงกับการได้ยินจริง</span>
+              <span className="panel-subtitle">{t('spatial.biometricSubtitle')}</span>
             </div>
 
             <div className="fx-knobs-row">
               <RotaryKnob
-                label="Head Width"
+                label={t('spatial.headWidth')}
                 value={binaural.head_width_cm}
                 min={12}
                 max={22}
@@ -342,7 +345,7 @@ export const SpatialStudioPanel: React.FC<Props> = ({
                 onChange={(v) => patchBinaural({ head_width_cm: v })}
               />
               <RotaryKnob
-                label="Pinna Cue"
+                label={t('spatial.pinnaCue')}
                 value={binaural.pinna_cue_strength}
                 min={0}
                 max={1.5}
@@ -354,7 +357,7 @@ export const SpatialStudioPanel: React.FC<Props> = ({
                 onChange={(v) => patchBinaural({ pinna_cue_strength: v })}
               />
               <RotaryKnob
-                label="Room Space"
+                label={t('spatial.roomSpace')}
                 value={binaural.room_ambience}
                 min={0}
                 max={1}
@@ -366,7 +369,7 @@ export const SpatialStudioPanel: React.FC<Props> = ({
                 onChange={(v) => patchBinaural({ room_ambience: v })}
               />
               <RotaryKnob
-                label="Sub LFE"
+                label={t('spatial.subLfe')}
                 value={binaural.lfe_gain_db}
                 min={-12}
                 max={12}
@@ -385,22 +388,22 @@ export const SpatialStudioPanel: React.FC<Props> = ({
             <div className="panel-header">
               <div className="panel-title-group">
                 <FileAudio size={15} style={{ color: 'var(--sig-accent)' }} />
-                <h3 className="panel-title">HeSuVi / KEMAR .wav HRIR &amp; Uncompressed .sofa Loader</h3>
+                <h3 className="panel-title">{t('spatial.hrirTitle')}</h3>
               </div>
             </div>
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <input
-                aria-label="HRIR WAV or Uncompressed SOFA file path"
+                aria-label={t('spatial.hrirAria')}
                 className="studio-input mono"
                 style={{ flex: 1 }}
                 disabled={targetMissing}
-                placeholder="C:\Path\To\HeSuVi_71.wav หรือ Uncompressed_KEMAR.sofa"
+                placeholder={t('spatial.hrirPlaceholder')}
                 value={binaural.sofa_file_path ?? ''}
                 onChange={(e) => patchBinaural({ sofa_file_path: e.target.value || null })}
               />
               <button className="btn btn-primary" disabled={targetMissing} onClick={handleVerifySofa}>
-                <CheckCircle2 size={13} /> Load &amp; Verify
+                <CheckCircle2 size={13} /> {t('spatial.loadVerifyBtn')}
               </button>
             </div>
 
@@ -415,7 +418,7 @@ export const SpatialStudioPanel: React.FC<Props> = ({
               </div>
             )}
             <div className="panel-subtitle" style={{ marginTop: 6 }}>
-              รองรับ HeSuVi / KEMAR .wav HRIR (2-ch / 7-ch / 14-ch) หรือ Uncompressed .sofa (ไฟล์ .sofa ที่บีบอัดด้วย HDF5 zlib/deflate จะไม่ถูกจำลองหลอกและจะแจ้งให้ใช้ไฟล์ .wav HRIR แทน)
+              {t('spatial.hrirNote')}
             </div>
           </section>
         </div>

@@ -315,6 +315,12 @@
           "markdownDescription": "Enables the set_global_bypass command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_language command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-language",
+          "markdownDescription": "Enables the set_language command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_rta_active command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-rta-active",
@@ -523,6 +529,12 @@
           "type": "string",
           "const": "deny-set-global-bypass",
           "markdownDescription": "Denies the set_global_bypass command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_language command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-language",
+          "markdownDescription": "Denies the set_language command without any pre-configured scope."
         },
         {
           "description": "Denies the set_rta_active command without any pre-configured scope.",

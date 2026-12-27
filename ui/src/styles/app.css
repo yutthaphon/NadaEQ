@@ -765,6 +765,13 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   letter-spacing: 0.05em;
 }
 
+:lang(th) .about-spec-label,
+:lang(th) .nav-section-label,
+:lang(th) .telemetry-label,
+:lang(th) .brand-sub {
+  letter-spacing: 0.01em;
+}
+
 .about-spec-value {
   font-size: 12px;
   font-weight: 600;

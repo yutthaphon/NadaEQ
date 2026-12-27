@@ -706,11 +706,17 @@ fn default_true() -> bool {
     true
 }
 
+fn default_language() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GlobalConfig {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
+    #[serde(default = "default_language")]
+    pub language: String,
     pub engine_mode: EngineMode,
     /// Designated Virtual Playback Sink ID (protected by Anti-Loop Guard)
     pub virtual_sink_id: Option<String>,
@@ -746,6 +752,7 @@ impl Default for GlobalConfig {
     fn default() -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
+            language: default_language(),
             engine_mode: EngineMode::PassiveMonitor,
             virtual_sink_id: None,
             virtual_sink_name: None,
@@ -1056,6 +1063,17 @@ impl HotkeyConfig {
 impl GlobalConfig {
     pub fn sanitize(&mut self) {
         self.schema_version = CURRENT_SCHEMA_VERSION;
+        let lang = self.language.trim().to_ascii_lowercase();
+        if lang.is_empty()
+            || lang.len() > 16
+            || !lang
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            self.language = default_language();
+        } else {
+            self.language = lang;
+        }
         self.master_autoeq.sanitize();
         let mut seen_prio = std::collections::HashSet::with_capacity(self.device_priority.len());
         self.device_priority
@@ -1135,7 +1153,31 @@ mod tests {
         assert_eq!(cfg.device_priority, vec!["usb_dac".to_string()]);
         assert!(cfg.auto_check_updates);
         assert!(cfg.skipped_update_version.is_none());
+        assert_eq!(cfg.language, "auto");
         cfg.sanitize();
         assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(cfg.language, "auto");
+    }
+
+    #[test]
+    fn sanitize_normalizes_language_preference() {
+        let mut cfg = GlobalConfig {
+            language: "  TH ".to_string(),
+            ..GlobalConfig::default()
+        };
+        cfg.sanitize();
+        assert_eq!(cfg.language, "th");
+
+        cfg.language = "en-US".to_string();
+        cfg.sanitize();
+        assert_eq!(cfg.language, "en-us");
+
+        cfg.language = "../../bad!".to_string();
+        cfg.sanitize();
+        assert_eq!(cfg.language, "auto");
+
+        cfg.language = "   ".to_string();
+        cfg.sanitize();
+        assert_eq!(cfg.language, "auto");
     }
 }

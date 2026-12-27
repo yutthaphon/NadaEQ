@@ -34,12 +34,14 @@ const APP_COMMANDS: &[&str] = &[
     "set_rta_active",
     "set_test_signal",
     "install_virtual_driver",
+    "set_language",
     "get_visualizer_binary",
     "minimize_to_tray",
 ];
 
 fn main() {
     println!("cargo:rerun-if-changed=../ui/dist");
+    println!("cargo:rerun-if-changed=../ui/src/locales");
     if std::env::var_os("CARGO_FEATURE_CUSTOM_PROTOCOL").is_some() {
         let dist_index = Path::new("../ui/dist/index.html");
         assert!(

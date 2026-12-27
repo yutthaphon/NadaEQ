@@ -33,8 +33,8 @@
   --sig-clip: #ef4444;         /* Clipping / Hearing Safety Alert / Mute */
 
   /* Font Stacks */
-  --font-display: "Segoe UI Variable Display", "Inter", system-ui, -apple-system, sans-serif;
-  --font-sans: "Segoe UI Variable Text", "Noto Sans Thai", "Inter", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Leelawadee UI", "Noto Sans Thai", "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Leelawadee UI", "Noto Sans Thai", "Inter", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "JetBrains Mono", "Consolas", monospace;
 
   /* Radii & Spacing */

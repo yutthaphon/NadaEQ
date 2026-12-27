@@ -12,6 +12,8 @@ import {
   Waves,
   Zap,
 } from 'lucide-react';
+import { useI18n } from '../i18n';
+import { formatDeviceName } from '../i18n/formatters';
 import type { DecodedVisFrame, EngineMode, EngineSnapshot, GlobalConfig } from '../types/nada';
 
 interface Props {
@@ -31,6 +33,8 @@ interface Props {
   telemetryStale?: boolean;
   appVersion?: string;
   updateVersion?: string | null;
+  languagePref: string;
+  onChangeLanguage: (lang: string) => void;
   onOpenAbout?: () => void;
   onToggleBypass: () => void;
   onToggleTestSignal: () => void;
@@ -76,6 +80,8 @@ export const TopTransportBar: React.FC<Props> = ({
   telemetryStale,
   appVersion,
   updateVersion,
+  languagePref,
+  onChangeLanguage,
   onOpenAbout,
   onToggleBypass,
   onToggleTestSignal,
@@ -86,6 +92,7 @@ export const TopTransportBar: React.FC<Props> = ({
   onSetMasterMute,
   onMinimizeToTray,
 }) => {
+  const { t, availableLocales } = useI18n();
   const virtualCandidates = snapshot.devices.filter((d) => d.is_virtual_candidate);
   const [draggingVol, setDraggingVol] = useState<number | null>(null);
   const isPointerDraggingRef = useRef(false);
@@ -109,13 +116,13 @@ export const TopTransportBar: React.FC<Props> = ({
         </div>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <div className="brand-title">NadaEQ Studio</div>
+            <div className="brand-title">{t('transport.brandTitle')}</div>
             {appVersion && (
               <button
                 type="button"
                 className="brand-version-btn"
                 onClick={onOpenAbout}
-                title="เกี่ยวกับโปรแกรม เวอร์ชัน ผู้จัดทำ และสัญญาอนุญาต (About & License)"
+                title={t('transport.aboutTooltip')}
               >
                 v{appVersion}
               </button>
@@ -125,13 +132,13 @@ export const TopTransportBar: React.FC<Props> = ({
                 type="button"
                 className="brand-update-btn"
                 onClick={onOpenAbout}
-                title={`มีเวอร์ชันใหม่ v${updateVersion} พร้อมให้ดาวน์โหลด (Update available)`}
+                title={t('transport.updateTooltip', { version: updateVersion })}
               >
                 <Download size={10} /> v{updateVersion}
               </button>
             )}
           </div>
-          <div className="brand-sub mono">RUST REAL-TIME DSP • WASAPI ROUTER</div>
+          <div className="brand-sub mono">{t('transport.brandSub')}</div>
         </div>
       </div>
 
@@ -142,11 +149,11 @@ export const TopTransportBar: React.FC<Props> = ({
           style={{ maxWidth: 168 }}
           value={config.engine_mode}
           onChange={(e) => onChangeMode(e.target.value as EngineMode, config.virtual_sink_id)}
-          title="โหมดทำงานของระบบเสียง"
+          title={t('transport.modeTooltip')}
         >
-          <option value="passive_monitor">Monitor + OS Priority</option>
+          <option value="passive_monitor">{t('transport.modePassive')}</option>
           <option value="active_virtual_sink" disabled={!config.virtual_sink_id}>
-            Active Per-App DSP
+            {t('transport.modeActive')}
           </option>
         </select>
 
@@ -159,19 +166,19 @@ export const TopTransportBar: React.FC<Props> = ({
             const id = e.target.value || null;
             onChangeMode(id ? config.engine_mode : 'passive_monitor', id);
           }}
-          title="เลือกอุปกรณ์ Virtual Sink ตัวกลาง (ป้องกันเสียงลูปอัตโนมัติ)"
+          title={t('transport.sinkTooltip')}
         >
-          <option value="">Virtual Sink: ยังไม่เลือก</option>
+          <option value="">{t('transport.sinkUnselected')}</option>
           {virtualCandidates.map((d) => (
             <option key={d.device_id} value={d.device_id}>
-              Sink: {d.friendly_name}
+              {t('transport.sinkOption', { name: formatDeviceName(d.device_id, d.friendly_name, t) })}
             </option>
           ))}
           {snapshot.devices
             .filter((d) => !d.is_virtual_candidate)
             .map((d) => (
               <option key={d.device_id} value={d.device_id}>
-                [Other] {d.friendly_name}
+                {t('transport.sinkOtherOption', { name: formatDeviceName(d.device_id, d.friendly_name, t) })}
               </option>
             ))}
         </select>
@@ -182,20 +189,20 @@ export const TopTransportBar: React.FC<Props> = ({
             className="btn btn-sm btn-primary"
             disabled={installingDriver}
             onClick={onInstallDriver}
-            title="ติดตั้งไดรเวอร์เสียงจำลอง WHQL (VB-Audio Virtual Cable) แบบคลิกเดียวสำหรับ Per-App DSP"
+            title={t('transport.installDriverTooltip')}
           >
             <Download size={12} />
-            {installingDriver ? 'Installing Driver...' : 'Install Virtual Driver'}
+            {installingDriver ? t('transport.installingDriver') : t('transport.installDriver')}
           </button>
         )}
 
         {/* Watchdog Armed Indicator */}
         <span
           className={`pill-badge ${snapshot.watchdog_armed ? 'safe' : ''}`}
-          title="Safe Exit & Crash Watchdog คืนค่าลำโพงหลักอัตโนมัติหากปิดแอปหรือแครช"
+          title={t('transport.watchdogTooltip')}
         >
           {snapshot.watchdog_armed ? <ShieldCheck size={12} /> : <Sliders size={12} />}
-          {snapshot.watchdog_armed ? 'Watchdog Armed' : 'Safe Standby'}
+          {snapshot.watchdog_armed ? t('transport.watchdogArmed') : t('transport.safeStandby')}
         </span>
 
         {/* Built-in Studio Test Signal */}
@@ -203,10 +210,10 @@ export const TopTransportBar: React.FC<Props> = ({
           className={`btn btn-sm ${snapshot.test_signal_active ? 'btn-safe active' : ''}`}
           aria-pressed={snapshot.test_signal_active}
           onClick={onToggleTestSignal}
-          title="เปิดสัญญาณเสียงทดสอบในตัว (Bass Kick + Mid Chord + Treble Shimmer) สำหรับทดสอบ EQ/AutoEQ และกราฟคลื่นเสียง"
+          title={t('transport.testSignalTooltip')}
         >
           <Waves size={12} />
-          {snapshot.test_signal_active ? 'Test Signal ON' : 'Test Signal'}
+          {snapshot.test_signal_active ? t('transport.testSignalOn') : t('transport.testSignalOff')}
         </button>
 
         {/* Honest Engine DSP Status / Global Bypass */}
@@ -227,22 +234,39 @@ export const TopTransportBar: React.FC<Props> = ({
                 onInstallDriver();
               }
             }}
-            title="ขณะนี้อยู่ในโหมด Monitor Only (เสียงยังไม่ผ่าน EQ / ViPER FX) • คลิกเพื่อเปิดใช้งานระบบปรับแต่งเสียงจริง"
+            title={t('transport.monitorOnlyTooltip')}
           >
             <Zap size={12} />
-            MONITOR ONLY • เปิด DSP
+            {t('transport.monitorOnlyActivate')}
           </button>
         ) : (
           <button
             className={`btn ${config.global_bypass ? 'btn-danger active' : 'btn-safe active'}`}
             aria-pressed={config.global_bypass}
             onClick={onToggleBypass}
-            title="ปิด/เปิดการประมวลผล EQ และเอฟเฟกต์ทั้งหมด (Ctrl+Alt+E)"
+            title={t('transport.bypassTooltip')}
           >
             <Power size={13} />
-            {config.global_bypass ? 'BYPASSED' : 'DSP ACTIVE'}
+            {config.global_bypass ? t('transport.dspBypassed') : t('transport.dspActive')}
           </button>
         )}
+
+        {/* Quick Display Language Switcher */}
+        <select
+          className="studio-select mono"
+          aria-label={t('transport.languageAria')}
+          title={t('transport.languageTooltip')}
+          value={languagePref}
+          onChange={(e) => onChangeLanguage(e.target.value)}
+          style={{ paddingLeft: 6, paddingRight: 6 }}
+        >
+          <option value="auto">{t('transport.languageAuto')}</option>
+          {availableLocales.map((loc) => (
+            <option key={loc.code} value={loc.code}>
+              {loc.shortLabel} • {loc.nativeName}
+            </option>
+          ))}
+        </select>
       </div>
 
       {/* Live Calibrated Telemetry Strip */}
@@ -256,21 +280,21 @@ export const TopTransportBar: React.FC<Props> = ({
             paddingRight: 8,
             borderRight: '1px solid var(--border-hairline)',
           }}
-          title="Master Volume & Mute ซิงค์ 2 ทางกับระดับเสียง Windows System แบบเรียลไทม์"
+          title={t('transport.masterVolumeTooltip')}
         >
           <button
             className={`btn btn-sm ${isEffectivelyMuted ? 'btn-danger active' : ''}`}
             style={{ padding: '4px 6px' }}
-            aria-label={liveSysMuted ? 'Unmute Master Volume' : 'Mute Master Volume'}
+            aria-label={liveSysMuted ? t('transport.unmuteMasterAria') : t('transport.muteMasterAria')}
             aria-pressed={liveSysMuted}
             onClick={() => onSetMasterMute(!liveSysMuted)}
-            title={liveSysMuted ? 'Unmute Master / Windows System' : 'Mute Master / Windows System'}
+            title={liveSysMuted ? t('transport.unmuteMasterTooltip') : t('transport.muteMasterTooltip')}
           >
             {isEffectivelyMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
           </button>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-              <span className="telemetry-label">Master</span>
+              <span className="telemetry-label">{t('transport.masterLabel')}</span>
               <span
                 className="mono"
                 style={{
@@ -279,12 +303,12 @@ export const TopTransportBar: React.FC<Props> = ({
                   color: isEffectivelyMuted ? 'var(--sig-clip)' : 'var(--text-primary)',
                 }}
               >
-                {liveSysMuted ? 'MUTED' : `${Math.round(displayVol * 100)}%`}
+                {liveSysMuted ? t('transport.mutedLabel') : `${Math.round(displayVol * 100)}%`}
               </span>
             </div>
             <input
               type="range"
-              aria-label="System Master Volume"
+              aria-label={t('transport.systemMasterVolumeAria')}
               className="studio-slider"
               style={{ width: 76 }}
               min={0}
@@ -326,19 +350,19 @@ export const TopTransportBar: React.FC<Props> = ({
         </div>
 
         <div className="telemetry-cell">
-          <span className="telemetry-label">Output</span>
+          <span className="telemetry-label">{t('transport.outputLabel')}</span>
           <span className="telemetry-val mono" style={{ maxWidth: 108, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {snapshot.active_primary_device_name}
+            {formatDeviceName(snapshot.active_primary_device_id, snapshot.active_primary_device_name, t)}
           </span>
         </div>
         <div className="telemetry-cell">
-          <span className="telemetry-label">Short LUFS</span>
+          <span className="telemetry-label">{t('transport.shortLufs')}</span>
           <span className="telemetry-val mono" style={telemetryStale ? { color: 'var(--sig-warn)' } : undefined}>
-            {telemetryStale ? 'STALE' : visHud.lufs > -69 ? `${visHud.lufs.toFixed(1)}` : '—'}
+            {telemetryStale ? t('transport.stale') : visHud.lufs > -69 ? `${visHud.lufs.toFixed(1)}` : '—'}
           </span>
         </div>
         <div className="telemetry-cell">
-          <span className="telemetry-label">Peak dBFS</span>
+          <span className="telemetry-label">{t('transport.peakDbfs')}</span>
           <span
             className="telemetry-val mono"
             style={{ color: visHud.clipping ? 'var(--sig-clip)' : 'var(--text-primary)' }}
@@ -349,18 +373,18 @@ export const TopTransportBar: React.FC<Props> = ({
         <button
           className={`btn btn-sm ${visHud.hearingWarning ? 'btn-danger active' : ''}`}
           onClick={onResetDose}
-          title="ปริมาณเสียงสะสมถนอมหู (NIOSH 85dB 8h) • คลิกเพื่อรีเซ็ต"
+          title={t('transport.doseTooltip')}
         >
           {visHud.hearingWarning ? <ShieldAlert size={12} /> : <ShieldCheck size={12} />}
-          <span className="mono">Dose {visHud.dosePct.toFixed(1)}%</span>
+          <span className="mono">{t('transport.dose', { pct: visHud.dosePct.toFixed(1) })}</span>
         </button>
         <button
           className="btn btn-sm"
           onClick={onMinimizeToTray}
-          title="พับหน้าต่างลง System Tray แบบประหยัดหน่วยความจำสูงสุด (คืน RAM หน้าจอ WebView2 เหลือ 0 MB โดยที่ระบบเสียง EQ / ViPER FX ยังทำงานต่อปกติ 100%)"
+          title={t('transport.trayBtnTooltip')}
         >
           <Minimize2 size={12} />
-          <span className="mono">0 MB Tray</span>
+          <span className="mono">{t('transport.trayBtn')}</span>
         </button>
       </div>
     </header>

@@ -10,6 +10,8 @@ import {
   Volume2,
   Waves,
 } from 'lucide-react';
+import { useI18n, type TranslationKey } from '../i18n';
+import { formatDeviceName } from '../i18n/formatters';
 import { RotaryKnob } from './RotaryKnob';
 import {
   DEFAULT_FX_RACK,
@@ -32,16 +34,16 @@ interface Props {
 
 interface FxPreset {
   id: string;
-  label: string;
-  desc: string;
+  labelKey: TranslationKey;
+  descKey: TranslationKey;
   fx: FxRackConfig;
 }
 
 const FX_PRESETS: FxPreset[] = [
   {
     id: 'viper_audiophile',
-    label: 'ViPER Audiophile',
-    desc: 'Deep natural bass, crisp clarity, subtle 6N1J tube warmth',
+    labelKey: 'fx.presetViperLabel',
+    descKey: 'fx.presetViperDesc',
     fx: {
       ...DEFAULT_FX_RACK,
       enabled: true,
@@ -67,8 +69,8 @@ const FX_PRESETS: FxPreset[] = [
   },
   {
     id: 'fxsound_clarity',
-    label: 'FxSound Clarity + Bass',
-    desc: 'Energetic Pure Punch+ bass with bright high-frequency sparkle',
+    labelKey: 'fx.presetFxSoundLabel',
+    descKey: 'fx.presetFxSoundDesc',
     fx: {
       ...DEFAULT_FX_RACK,
       enabled: true,
@@ -94,8 +96,8 @@ const FX_PRESETS: FxPreset[] = [
   },
   {
     id: 'cinema_3d',
-    label: 'Cinema 3D Surround',
-    desc: 'Subwoofer rumble + wide Haas 3D soundstage + studio room',
+    labelKey: 'fx.presetCinemaLabel',
+    descKey: 'fx.presetCinemaDesc',
     fx: {
       ...DEFAULT_FX_RACK,
       enabled: true,
@@ -121,8 +123,8 @@ const FX_PRESETS: FxPreset[] = [
   },
   {
     id: 'warm_tube_6n1j',
-    label: '6N1J Warm Tube',
-    desc: 'Smooth vacuum-tube 2nd/3rd harmonics & relaxed analog glow',
+    labelKey: 'fx.presetTubeLabel',
+    descKey: 'fx.presetTubeDesc',
     fx: {
       ...DEFAULT_FX_RACK,
       enabled: true,
@@ -148,8 +150,8 @@ const FX_PRESETS: FxPreset[] = [
   },
   {
     id: 'concert_hall',
-    label: 'Concert Hall',
-    desc: 'Spacious hall acoustics with natural stereo expansion',
+    labelKey: 'fx.presetHallLabel',
+    descKey: 'fx.presetHallDesc',
     fx: {
       ...DEFAULT_FX_RACK,
       enabled: true,
@@ -183,6 +185,7 @@ export const FxRackPanel: React.FC<Props> = ({
   onUpdateDeviceProfile,
   onUpdateAppRule,
 }) => {
+  const { t } = useI18n();
   const primaryDevId =
     snapshot.active_primary_device_id ??
     snapshot.devices.find((d) => !d.is_designated_sink)?.device_id ??
@@ -257,14 +260,14 @@ export const FxRackPanel: React.FC<Props> = ({
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <AlertTriangle size={14} style={{ color: '#fbbf24' }} />
-              อุปกรณ์หรือแอปที่เลือกไว้ไม่พบในระบบแล้ว (หยุดการแก้ไขเพื่อป้องกันการเขียนทับโปรไฟล์อื่น)
+              {t('banners.targetMissingDeviceOrApp')}
             </span>
             {primaryDevId && (
               <button
                 className="btn btn-sm btn-primary"
                 onClick={() => onSelectTarget({ kind: 'device', id: primaryDevId })}
               >
-                Switch to Primary
+                {t('common.switchToPrimary')}
               </button>
             )}
           </div>
@@ -273,9 +276,9 @@ export const FxRackPanel: React.FC<Props> = ({
           <div className="panel-title-group">
             <Disc3 size={16} style={{ color: 'var(--sig-accent)' }} />
             <div>
-              <h2 className="panel-title">ViPER / FxSound / Wavelet Psychoacoustic FX Rack</h2>
+              <h2 className="panel-title">{t('fx.title')}</h2>
               <div className="panel-subtitle">
-                หมุนปรับเอฟเฟกต์เสียงแบบ Analog Hardware Real-Time • ลากขึ้น/ลง เลื่อนลูกกลิ้ง หรือดับเบิลคลิกรีเซ็ต
+                {t('fx.subtitle')}
               </div>
             </div>
           </div>
@@ -292,22 +295,22 @@ export const FxRackPanel: React.FC<Props> = ({
                   onSelectTarget({ kind: 'device', id: v.slice(4) });
                 }
               }}
-              title="เลือกปรับเอฟเฟกต์ให้ทั้งอุปกรณ์หลัก หรือแยกเฉพาะแอป"
+              title={t('fx.targetTooltip')}
             >
-              <optgroup label="Master Output Device FX">
+              <optgroup label={t('fx.groupMasterFx')}>
                 {snapshot.devices
                   .filter((d) => !d.is_designated_sink)
                   .map((d) => (
                     <option key={d.device_id} value={`dev:${d.device_id}`}>
-                      Master: {d.friendly_name}
+                      {t('fx.masterOption', { name: formatDeviceName(d.device_id, d.friendly_name, t) })}
                     </option>
                   ))}
               </optgroup>
               {snapshot.active_apps.length > 0 && (
-                <optgroup label="Per-App Isolated FX">
+                <optgroup label={t('fx.groupAppFx')}>
                   {snapshot.active_apps.map((a) => (
                     <option key={a.exe_name} value={`app:${a.exe_name.toLowerCase()}`}>
-                      App: {a.display_name} ({a.exe_name})
+                      {t('fx.appOption', { name: a.display_name, exe: a.exe_name })}
                     </option>
                   ))}
                 </optgroup>
@@ -319,19 +322,19 @@ export const FxRackPanel: React.FC<Props> = ({
               disabled={targetMissing}
               aria-pressed={fx.enabled}
               onClick={() => patchFx({ enabled: !fx.enabled })}
-              title="เปิด/ปิดการทำงานของ FX Rack ทั้งชุด"
+              title={t('fx.rackToggleTooltip')}
             >
               <Power size={13} />
-              {fx.enabled ? 'FX RACK ON' : 'FX RACK OFF'}
+              {fx.enabled ? t('fx.rackOn') : t('fx.rackOff')}
             </button>
 
             <button
               className="btn btn-sm"
               disabled={targetMissing}
               onClick={() => pushFx({ ...DEFAULT_FX_RACK, enabled: fx.enabled })}
-              title="รีเซ็ตปุ่มหมุนทุกตัวกลับค่าเริ่มต้น"
+              title={t('fx.resetTooltip')}
             >
-              <RotateCcw size={12} /> Reset Flat
+              <RotateCcw size={12} /> {t('common.resetFlat')}
             </button>
           </div>
         </div>
@@ -339,16 +342,16 @@ export const FxRackPanel: React.FC<Props> = ({
         {/* One-Click Signature FX Presets */}
         <div className="fx-preset-bar">
           <span className="panel-subtitle mono" style={{ marginRight: 4 }}>
-            PRESETS:
+            {t('fx.presetsLabel')}
           </span>
           {FX_PRESETS.map((preset) => (
             <button
               key={preset.id}
               className="btn btn-sm"
-              title={preset.desc}
+              title={t(preset.descKey)}
               onClick={() => pushFx(preset.fx)}
             >
-              <Sparkles size={11} /> {preset.label}
+              <Sparkles size={11} /> {t(preset.labelKey)}
             </button>
           ))}
         </div>
@@ -362,8 +365,8 @@ export const FxRackPanel: React.FC<Props> = ({
             <div className="fx-module-title">
               <Volume2 size={15} style={{ color: 'var(--sig-bass)' }} />
               <div>
-                <div className="fx-module-name">ViPER Bass</div>
-                <div className="panel-subtitle">Sub-Harmonic Punch & Low-End Synth</div>
+                <div className="fx-module-name">{t('fx.bassTitle')}</div>
+                <div className="panel-subtitle">{t('fx.bassSubtitle')}</div>
               </div>
             </div>
             <button
@@ -371,16 +374,16 @@ export const FxRackPanel: React.FC<Props> = ({
               disabled={rackOff}
               onClick={() => patchFx({ bass_enabled: !fx.bass_enabled })}
             >
-              {fx.bass_enabled ? 'ON' : 'OFF'}
+              {fx.bass_enabled ? t('common.on') : t('common.off')}
             </button>
           </div>
 
           <div className="fx-mode-pills">
             {(
               [
-                ['natural', 'Natural'],
-                ['pure_punch', 'Pure Punch+'],
-                ['subwoofer', 'Subwoofer'],
+                ['natural', t('fx.bassModeNatural')],
+                ['pure_punch', t('fx.bassModePurePunch')],
+                ['subwoofer', t('fx.bassModeSubwoofer')],
               ] as [BassMode, string][]
             ).map(([mode, label]) => (
               <button
@@ -396,7 +399,7 @@ export const FxRackPanel: React.FC<Props> = ({
 
           <div className="fx-knobs-row">
             <RotaryKnob
-              label="Bass Boost"
+              label={t('fx.bassBoost')}
               value={fx.bass_boost}
               min={0}
               max={1}
@@ -408,7 +411,7 @@ export const FxRackPanel: React.FC<Props> = ({
               onChange={(v) => patchFx({ bass_boost: v })}
             />
             <RotaryKnob
-              label="Sub Freq"
+              label={t('fx.subFreq')}
               value={fx.bass_freq_hz}
               min={40}
               max={140}
@@ -428,8 +431,8 @@ export const FxRackPanel: React.FC<Props> = ({
             <div className="fx-module-title">
               <Sparkles size={15} style={{ color: 'var(--sig-accent)' }} />
               <div>
-                <div className="fx-module-name">Clarity & Ambience</div>
-                <div className="panel-subtitle">High-Frequency Harmonic Exciter & Air</div>
+                <div className="fx-module-name">{t('fx.clarityTitle')}</div>
+                <div className="panel-subtitle">{t('fx.claritySubtitle')}</div>
               </div>
             </div>
             <button
@@ -437,13 +440,13 @@ export const FxRackPanel: React.FC<Props> = ({
               disabled={rackOff}
               onClick={() => patchFx({ clarity_enabled: !fx.clarity_enabled })}
             >
-              {fx.clarity_enabled ? 'ON' : 'OFF'}
+              {fx.clarity_enabled ? t('common.on') : t('common.off')}
             </button>
           </div>
 
           <div className="fx-knobs-row" style={{ marginTop: 'auto' }}>
             <RotaryKnob
-              label="Clarity"
+              label={t('fx.clarity')}
               value={fx.clarity_amount}
               min={0}
               max={1}
@@ -455,7 +458,7 @@ export const FxRackPanel: React.FC<Props> = ({
               onChange={(v) => patchFx({ clarity_amount: v })}
             />
             <RotaryKnob
-              label="Ambience"
+              label={t('fx.ambience')}
               value={fx.ambience_amount}
               min={0}
               max={1}
@@ -475,8 +478,8 @@ export const FxRackPanel: React.FC<Props> = ({
             <div className="fx-module-title">
               <Orbit size={15} style={{ color: 'var(--sig-autoeq)' }} />
               <div>
-                <div className="fx-module-name">3D Haas Surround</div>
-                <div className="panel-subtitle">Mid/Side Soundstage & Differential Haas</div>
+                <div className="fx-module-name">{t('fx.surroundTitle')}</div>
+                <div className="panel-subtitle">{t('fx.surroundSubtitle')}</div>
               </div>
             </div>
             <button
@@ -484,13 +487,13 @@ export const FxRackPanel: React.FC<Props> = ({
               disabled={rackOff}
               onClick={() => patchFx({ surround_enabled: !fx.surround_enabled })}
             >
-              {fx.surround_enabled ? 'ON' : 'OFF'}
+              {fx.surround_enabled ? t('common.on') : t('common.off')}
             </button>
           </div>
 
           <div className="fx-knobs-row" style={{ marginTop: 'auto' }}>
             <RotaryKnob
-              label="Stereo Width"
+              label={t('fx.stereoWidth')}
               value={fx.stereo_width}
               min={0}
               max={2}
@@ -502,7 +505,7 @@ export const FxRackPanel: React.FC<Props> = ({
               onChange={(v) => patchFx({ stereo_width: v })}
             />
             <RotaryKnob
-              label="Haas Delay"
+              label={t('fx.haasDelay')}
               value={fx.haas_delay_ms}
               min={0}
               max={15}
@@ -522,8 +525,8 @@ export const FxRackPanel: React.FC<Props> = ({
             <div className="fx-module-title">
               <Flame size={15} style={{ color: 'var(--sig-unmask)' }} />
               <div>
-                <div className="fx-module-name">6N1J Tube Simulator</div>
-                <div className="panel-subtitle">Even/Odd Triode Harmonics & Warmth</div>
+                <div className="fx-module-name">{t('fx.tubeTitle')}</div>
+                <div className="panel-subtitle">{t('fx.tubeSubtitle')}</div>
               </div>
             </div>
             <button
@@ -531,13 +534,13 @@ export const FxRackPanel: React.FC<Props> = ({
               disabled={rackOff}
               onClick={() => patchFx({ tube_enabled: !fx.tube_enabled })}
             >
-              {fx.tube_enabled ? 'ON' : 'OFF'}
+              {fx.tube_enabled ? t('common.on') : t('common.off')}
             </button>
           </div>
 
           <div className="fx-knobs-row" style={{ marginTop: 'auto' }}>
             <RotaryKnob
-              label="Tube Drive"
+              label={t('fx.tubeDrive')}
               value={fx.tube_drive}
               min={0}
               max={1}
@@ -549,7 +552,7 @@ export const FxRackPanel: React.FC<Props> = ({
               onChange={(v) => patchFx({ tube_drive: v })}
             />
             <RotaryKnob
-              label="Analog Warmth"
+              label={t('fx.analogWarmth')}
               value={fx.analog_warmth}
               min={0}
               max={1}
@@ -573,8 +576,8 @@ export const FxRackPanel: React.FC<Props> = ({
             <div className="fx-module-title">
               <Waves size={15} style={{ color: 'var(--sig-mid)' }} />
               <div>
-                <div className="fx-module-name">Dynamic Boost & Room Reverb</div>
-                <div className="panel-subtitle">Upward Transient Punch & Stereo Schroeder Hall</div>
+                <div className="fx-module-name">{t('fx.dynamicTitle')}</div>
+                <div className="panel-subtitle">{t('fx.dynamicSubtitle')}</div>
               </div>
             </div>
             <div style={{ display: 'flex', gap: 5 }}>
@@ -583,21 +586,21 @@ export const FxRackPanel: React.FC<Props> = ({
                 disabled={rackOff}
                 onClick={() => patchFx({ dynamic_boost_enabled: !fx.dynamic_boost_enabled })}
               >
-                Punch {fx.dynamic_boost_enabled ? 'ON' : 'OFF'}
+                {t('fx.punchBtn', { state: fx.dynamic_boost_enabled ? t('common.on') : t('common.off') })}
               </button>
               <button
                 className={`btn btn-sm ${fx.reverb_enabled ? 'btn-safe active' : ''}`}
                 disabled={rackOff}
                 onClick={() => patchFx({ reverb_enabled: !fx.reverb_enabled })}
               >
-                Reverb {fx.reverb_enabled ? 'ON' : 'OFF'}
+                {t('fx.reverbBtn', { state: fx.reverb_enabled ? t('common.on') : t('common.off') })}
               </button>
             </div>
           </div>
 
           <div className="fx-knobs-row" style={{ marginTop: 'auto' }}>
             <RotaryKnob
-              label="Dynamic Punch"
+              label={t('fx.dynamicPunch')}
               value={fx.dynamic_punch}
               min={0}
               max={1}
@@ -609,7 +612,7 @@ export const FxRackPanel: React.FC<Props> = ({
               onChange={(v) => patchFx({ dynamic_punch: v })}
             />
             <RotaryKnob
-              label="Room Size"
+              label={t('fx.roomSize')}
               value={fx.reverb_room_size}
               min={0}
               max={1}
@@ -621,7 +624,7 @@ export const FxRackPanel: React.FC<Props> = ({
               onChange={(v) => patchFx({ reverb_room_size: v })}
             />
             <RotaryKnob
-              label="Reverb Mix"
+              label={t('fx.reverbMix')}
               value={fx.reverb_mix}
               min={0}
               max={0.6}

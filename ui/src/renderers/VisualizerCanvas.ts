@@ -2,6 +2,24 @@ import type { DecodedVisFrame } from '../types/nada';
 
 export type VisualizerMode = 'rgb_waveform' | 'oscilloscope' | 'split';
 
+export interface VisualizerLabels {
+  rgbWaveform: string;
+  bass: string;
+  mid: string;
+  high: string;
+  clip: string;
+  scope: string;
+}
+
+const DEFAULT_LABELS: VisualizerLabels = {
+  rgbWaveform: 'RGB MULTIBAND WAVEFORM',
+  bass: 'BASS',
+  mid: 'MID',
+  high: 'HIGH',
+  clip: 'CLIP',
+  scope: 'PRE / POST SCOPE (ZERO-X)',
+};
+
 const SCROLL_COLS = 360;
 const RING_CAP = 512;
 const RING_MASK = RING_CAP - 1;
@@ -57,6 +75,8 @@ export class StudioVisualizerRenderer {
     text: '#8b9bb0',
   };
 
+  private labels: VisualizerLabels = { ...DEFAULT_LABELS };
+
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     const ctx = canvas.getContext('2d', { alpha: false });
@@ -83,6 +103,10 @@ export class StudioVisualizerRenderer {
 
   public setMode(mode: VisualizerMode): void {
     this.mode = mode;
+  }
+
+  public setLabels(labels: VisualizerLabels): void {
+    this.labels = labels;
   }
 
   public resize(width: number, height: number): void {
@@ -237,20 +261,29 @@ export class StudioVisualizerRenderer {
       }
     }
 
-    // Legend label
+    // Dynamic legend layout so localized labels (e.g. Thai) never overlap
     ctx.font = '10px "Cascadia Mono", Consolas, monospace';
+    let lx = x + 8;
+    const ly = y + 14;
     ctx.fillStyle = this.colors.text;
-    ctx.fillText('RGB MULTIBAND WAVEFORM', x + 8, y + 14);
+    ctx.fillText(this.labels.rgbWaveform, lx, ly);
+    lx += ctx.measureText(this.labels.rgbWaveform).width + 12;
+
     ctx.fillStyle = this.colors.bass;
-    ctx.fillText('BASS', x + 158, y + 14);
+    ctx.fillText(this.labels.bass, lx, ly);
+    lx += ctx.measureText(this.labels.bass).width + 10;
+
     ctx.fillStyle = this.colors.mid;
-    ctx.fillText('MID', x + 190, y + 14);
+    ctx.fillText(this.labels.mid, lx, ly);
+    lx += ctx.measureText(this.labels.mid).width + 10;
+
     ctx.fillStyle = this.colors.treble;
-    ctx.fillText('HIGH', x + 216, y + 14);
+    ctx.fillText(this.labels.high, lx, ly);
 
     if (frame?.clipping) {
+      const clipW = ctx.measureText(this.labels.clip).width;
       ctx.fillStyle = this.colors.clip;
-      ctx.fillText('CLIP', x + w - 34, y + 14);
+      ctx.fillText(this.labels.clip, x + w - clipW - 8, ly);
     }
   }
 
@@ -306,6 +339,6 @@ export class StudioVisualizerRenderer {
 
     ctx.font = '10px "Cascadia Mono", Consolas, monospace';
     ctx.fillStyle = this.colors.text;
-    ctx.fillText('PRE / POST SCOPE (ZERO-X)', x + 8, y + 14);
+    ctx.fillText(this.labels.scope, x + 8, y + 14);
   }
 }

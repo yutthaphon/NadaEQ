@@ -193,6 +193,10 @@ export async function installVirtualDriver(): Promise<EngineSnapshot> {
   return invoke<EngineSnapshot>('install_virtual_driver');
 }
 
+export async function setLanguage(language: string): Promise<GlobalConfig> {
+  return invoke<GlobalConfig>('set_language', { language });
+}
+
 export async function pollVisualizerBinary(): Promise<DecodedVisFrame | null> {
   const buf = await invoke<ArrayBuffer>('get_visualizer_binary');
   return decodeBinaryVisFrame(buf);

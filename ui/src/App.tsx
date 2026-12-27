@@ -24,6 +24,13 @@ import { MicStudioPanel } from './components/MicStudioPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { SpatialStudioPanel } from './components/SpatialStudioPanel';
 import { extractHudMetrics, TopTransportBar } from './components/TopTransportBar';
+import { useI18n } from './i18n';
+import {
+  formatAutoSwitchLabel,
+  formatBackendWarning,
+  formatEngineStatus,
+  formatResamplerShort,
+} from './i18n/formatters';
 import {
   checkForUpdates,
   commitLearnedReference,
@@ -43,6 +50,7 @@ import {
   setDevicePriority,
   setEngineMode,
   setGlobalBypass,
+  setLanguage,
   setRtaActive,
   setSystemMasterMute,
   setSystemMasterVolume,
@@ -94,23 +102,15 @@ function isValidNavTab(v: string): v is NavTab {
   );
 }
 
-function formatResamplerLabel(q: ResamplerQuality | undefined): string {
-  switch (q) {
-    case 'audiophile_sinc256':
-      return 'AUDIOPHILE SINC-256';
-    case 'high_sinc128':
-      return 'HIGH SINC-128';
-    case 'fast_cubic':
-    default:
-      return 'FAST SINC-48';
-  }
-}
-
 export const App: React.FC = () => {
+  const { t, preference, syncFromConfig } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [tab, setTab] = useState<NavTab>('studio');
   const [visMode, setVisMode] = useState<VisualizerMode>('split');
   const [bootState, setBootState] = useState<BootState>('loading');
   const [bootError, setBootError] = useState<string | null>(null);
+  const [bootIpcMissing, setBootIpcMissing] = useState(false);
   const [bootAttempt, setBootAttempt] = useState(0);
   const [config, setConfig] = useState<GlobalConfig | null>(null);
   const [snapshot, setSnapshot] = useState<EngineSnapshot | null>(null);
@@ -183,10 +183,16 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const commitConfig = useCallback((next: GlobalConfig) => {
-    configRef.current = next;
-    setConfig(next);
-  }, []);
+  const commitConfig = useCallback(
+    (next: GlobalConfig) => {
+      configRef.current = next;
+      setConfig(next);
+      if (next.language) {
+        syncFromConfig(next.language);
+      }
+    },
+    [syncFromConfig],
+  );
 
   const observeSnapshotWarning = useCallback(
     (snap: EngineSnapshot) => {
@@ -205,7 +211,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!isTauriRuntime()) {
       setBootState('error');
-      setBootError('NadaEQ must run inside the Tauri desktop shell (IPC bridge unavailable).');
+      setBootIpcMissing(true);
+      setBootError(null);
       return;
     }
 
@@ -213,6 +220,7 @@ export const App: React.FC = () => {
     let deltaInFlight = false;
     let configRefreshInFlight = false;
     setBootState('loading');
+    setBootIpcMissing(false);
     setBootError(null);
 
     const loadAll = async () => {
@@ -368,6 +376,14 @@ export const App: React.FC = () => {
 
     const renderer = new StudioVisualizerRenderer(canvas);
     renderer.setMode(visMode);
+    renderer.setLabels({
+      rgbWaveform: tRef.current('visualizer.canvasRgbLabel'),
+      bass: tRef.current('visualizer.canvasBass'),
+      mid: tRef.current('visualizer.canvasMid'),
+      high: tRef.current('visualizer.canvasHigh'),
+      clip: tRef.current('visualizer.canvasClip'),
+      scope: tRef.current('visualizer.canvasScopeLabel'),
+    });
     rendererRef.current = renderer;
 
     const syncResize = () => {
@@ -507,6 +523,17 @@ export const App: React.FC = () => {
     rendererRef.current?.setMode(visMode);
   }, [visMode]);
 
+  useEffect(() => {
+    rendererRef.current?.setLabels({
+      rgbWaveform: t('visualizer.canvasRgbLabel'),
+      bass: t('visualizer.canvasBass'),
+      mid: t('visualizer.canvasMid'),
+      high: t('visualizer.canvasHigh'),
+      clip: t('visualizer.canvasClip'),
+      scope: t('visualizer.canvasScopeLabel'),
+    });
+  }, [t, isReady]);
+
   // Sequence-gated optimistic config mutation helper — prevents stale IPC replies from overwriting rapid drags
   const runConfigMutation = useCallback(
     async (
@@ -560,13 +587,23 @@ export const App: React.FC = () => {
       observeSnapshotWarning(snap);
       commitConfig(cfg);
       showInfo(
-        `ติดตั้ง WHQL Virtual Audio Driver สำเร็จแล้ว (${cfg.virtual_sink_name ?? 'VB-Audio Virtual Cable'})`,
+        t('banners.driverInstalledToast', {
+          name: cfg.virtual_sink_name ?? 'VB-Audio Virtual Cable',
+        }),
       );
     } catch (e) {
       showError(e);
     } finally {
       setInstallingDriver(false);
     }
+  };
+
+  const handleChangeLanguage = (lang: string) => {
+    syncFromConfig(lang);
+    runConfigMutation(
+      (cur) => ({ ...cur, language: lang }),
+      () => setLanguage(lang),
+    );
   };
 
   const handleToggleBypass = () => {
@@ -740,11 +777,11 @@ export const App: React.FC = () => {
       setUpdateStatus(res);
       setDismissedUpdateBanner(false);
       if (res.error) {
-        showWarning(`ตรวจสอบอัปเดตไม่สำเร็จ: ${res.error}`);
+        showWarning(t('banners.updateCheckFailed', { error: formatBackendWarning(res.error, t) }));
       } else if (res.update_available && res.latest_version) {
-        showInfo(`พบเวอร์ชันใหม่ NadaEQ v${res.latest_version} พร้อมใช้งานแล้ว`);
+        showInfo(t('banners.updateAvailableToast', { version: res.latest_version }));
       } else {
-        showInfo(`NadaEQ v${res.current_version} เป็นเวอร์ชันล่าสุดแล้ว`);
+        showInfo(t('banners.updateLatestToast', { version: res.current_version }));
       }
     } catch (e) {
       showError(e);
@@ -796,17 +833,17 @@ export const App: React.FC = () => {
         >
           <Activity size={28} style={{ color: 'var(--sig-clip)', margin: '0 auto' }} />
           <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--text-primary)' }}>
-            ไม่สามารถเชื่อมต่อกับ NadaEQ Audio Engine ได้
+            {t('boot.cannotConnect')}
           </div>
           <div className="mono" style={{ fontSize: 12, color: 'var(--sig-clip)', wordBreak: 'break-word' }}>
-            {bootError ?? 'Unknown startup error'}
+            {bootIpcMissing ? t('boot.ipcUnavailable') : bootError ?? t('common.unknownError')}
           </div>
           <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
             <button
               className="btn btn-primary"
               onClick={() => setBootAttempt((n) => n + 1)}
             >
-              <RefreshCw size={13} /> Retry Connection
+              <RefreshCw size={13} /> {t('boot.retryConnection')}
             </button>
           </div>
         </div>
@@ -826,7 +863,7 @@ export const App: React.FC = () => {
       >
         <div style={{ textAlign: 'center' }} role="status" aria-live="polite">
           <Activity size={28} style={{ color: 'var(--sig-accent)', marginBottom: 8 }} />
-          <div className="mono">Initializing NadaEQ Rust Audio Engine...</div>
+          <div className="mono">{t('boot.initializingEngine')}</div>
         </div>
       </div>
     );
@@ -849,6 +886,8 @@ export const App: React.FC = () => {
         telemetryStale={telemetryStale}
         appVersion={aboutInfo?.version}
         updateVersion={hasUpdate ? updateStatus?.latest_version : null}
+        languagePref={config.language ?? preference}
+        onChangeLanguage={handleChangeLanguage}
         onOpenAbout={() => setTab('about')}
         onToggleBypass={handleToggleBypass}
         onToggleTestSignal={handleToggleTestSignal}
@@ -863,73 +902,73 @@ export const App: React.FC = () => {
       />
 
       <div className="workspace-body">
-        <aside className="side-nav" aria-label="Workspace Navigation">
-          <div className="nav-section-label">Workspace</div>
+        <aside className="side-nav" aria-label={t('nav.ariaLabel')}>
+          <div className="nav-section-label">{t('nav.sectionWorkspace')}</div>
           <button
             className={`nav-btn ${tab === 'studio' ? 'active' : ''}`}
             aria-current={tab === 'studio' ? 'page' : undefined}
             onClick={() => setTab('studio')}
           >
-            <Sliders size={15} /> EQ & AutoEQ Studio
+            <Sliders size={15} /> {t('nav.studio')}
           </button>
           <button
             className={`nav-btn ${tab === 'fx' ? 'active' : ''}`}
             aria-current={tab === 'fx' ? 'page' : undefined}
             onClick={() => setTab('fx')}
           >
-            <Disc3 size={15} /> ViPER / FX Rack
+            <Disc3 size={15} /> {t('nav.fx')}
           </button>
           <button
             className={`nav-btn ${tab === 'spatial' ? 'active' : ''}`}
             aria-current={tab === 'spatial' ? 'page' : undefined}
             onClick={() => setTab('spatial')}
           >
-            <Orbit size={15} /> Spatial 7.1 / HRTF
+            <Orbit size={15} /> {t('nav.spatial')}
           </button>
           <button
             className={`nav-btn ${tab === 'apps' ? 'active' : ''}`}
             aria-current={tab === 'apps' ? 'page' : undefined}
             onClick={() => setTab('apps')}
           >
-            <AudioLines size={15} /> Per-App Mixer ({snapshot.active_apps.length})
+            <AudioLines size={15} /> {t('nav.apps', { count: snapshot.active_apps.length })}
           </button>
           <button
             className={`nav-btn ${tab === 'devices' ? 'active' : ''}`}
             aria-current={tab === 'devices' ? 'page' : undefined}
             onClick={() => setTab('devices')}
           >
-            <Headphones size={15} /> Device Priority & Mirror
+            <Headphones size={15} /> {t('nav.devices')}
           </button>
           <button
             className={`nav-btn ${tab === 'mic' ? 'active' : ''}`}
             aria-current={tab === 'mic' ? 'page' : undefined}
             onClick={() => setTab('mic')}
           >
-            <Mic size={15} /> Mic AI Studio
+            <Mic size={15} /> {t('nav.mic')}
           </button>
 
           <div className="nav-section-label" style={{ marginTop: 'auto' }}>
-            System
+            {t('nav.sectionSystem')}
           </div>
           <button
             className={`nav-btn ${tab === 'settings' ? 'active' : ''}`}
             aria-current={tab === 'settings' ? 'page' : undefined}
             onClick={() => setTab('settings')}
           >
-            <Settings size={15} /> Optimization & Hotkeys
+            <Settings size={15} /> {t('nav.settings')}
           </button>
           <button
             className={`nav-btn ${tab === 'about' ? 'active' : ''}`}
             aria-current={tab === 'about' ? 'page' : undefined}
             onClick={() => setTab('about')}
           >
-            <Info size={15} /> About &amp; License
+            <Info size={15} /> {t('nav.about')}
             {hasUpdate && (
               <span
                 className="pill-badge safe mono"
                 style={{ marginLeft: 'auto', fontSize: 9.5, padding: '1px 5px' }}
               >
-                NEW
+                {t('nav.newBadge')}
               </span>
             )}
           </button>
@@ -941,8 +980,8 @@ export const App: React.FC = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Download size={15} style={{ color: '#34d399', flexShrink: 0 }} />
                 <span>
-                  <strong>พบเวอร์ชันใหม่ NadaEQ v{updateStatus.latest_version} พร้อมใช้งาน</strong>{' '}
-                  (เวอร์ชันปัจจุบัน v{updateStatus.current_version} — New release available on GitHub)
+                  <strong>{t('banners.updateTitle', { latest: updateStatus.latest_version })}</strong>{' '}
+                  {t('banners.updateSubtitle', { current: updateStatus.current_version })}
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -951,20 +990,20 @@ export const App: React.FC = () => {
                   className="btn btn-sm btn-primary"
                   onClick={() => setTab('about')}
                 >
-                  ดูรายละเอียด &amp; อัปเดต (View)
+                  {t('banners.updateViewBtn')}
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={() => handleSkipUpdateVersion(updateStatus.latest_version!)}
                 >
-                  ข้ามเวอร์ชันนี้ (Skip)
+                  {t('banners.updateSkipBtn')}
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={() => setDismissedUpdateBanner(true)}
-                  aria-label="Dismiss update notification"
+                  aria-label={t('banners.updateDismissAria')}
                 >
                   <X size={12} />
                 </button>
@@ -978,7 +1017,7 @@ export const App: React.FC = () => {
               className="pill-badge clip"
               style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)' }}
             >
-              {errorToast}
+              {formatBackendWarning(errorToast, t)}
             </div>
           )}
           {warnToast && (
@@ -988,7 +1027,7 @@ export const App: React.FC = () => {
               className="pill-badge warn"
               style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)' }}
             >
-              {warnToast}
+              {formatBackendWarning(warnToast, t)}
             </div>
           )}
           {infoToast && (
@@ -1016,20 +1055,20 @@ export const App: React.FC = () => {
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontWeight: 600, fontSize: 12 }}>Real-Time Audio Monitor</span>
+                <span style={{ fontWeight: 600, fontSize: 12 }}>{t('visualizer.title')}</span>
                 {visHud.silenceFreeze && (
-                  <span className="pill-badge accent mono">AutoEQ Silence Freeze</span>
+                  <span className="pill-badge accent mono">{t('visualizer.silenceFreeze')}</span>
                 )}
                 {telemetryStale && (
-                  <span className="pill-badge warn mono">Telemetry Stale</span>
+                  <span className="pill-badge warn mono">{t('visualizer.telemetryStale')}</span>
                 )}
               </div>
               <div style={{ display: 'flex', gap: 4 }}>
                 {(
                   [
-                    ['split', 'Split View'],
-                    ['rgb_waveform', 'RGB Waveform'],
-                    ['oscilloscope', 'Pre/Post Scope'],
+                    ['split', t('visualizer.modeSplit')],
+                    ['rgb_waveform', t('visualizer.modeRgb')],
+                    ['oscilloscope', t('visualizer.modeScope')],
                   ] as const
                 ).map(([m, label]) => (
                   <button
@@ -1044,7 +1083,7 @@ export const App: React.FC = () => {
               </div>
             </div>
             <div ref={visContainerRef} className="canvas-frame" style={{ height: 104 }}>
-              <canvas ref={visCanvasRef} aria-label="Real-Time Audio Waveform and Oscilloscope" />
+              <canvas ref={visCanvasRef} aria-label={t('visualizer.canvasAria')} />
             </div>
           </section>
 
@@ -1068,8 +1107,7 @@ export const App: React.FC = () => {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Zap size={15} style={{ color: '#fbbf24', flexShrink: 0 }} />
                   <span>
-                    <strong>โหมดปัจจุบัน: Monitor + OS Priority</strong> — แสดงกราฟคลื่นเสียงอย่างเดียว
-                    เสียงเพลงยังออกลำโพงตรงโดยไม่ผ่าน EQ / ViPER FX / Spatial 7.1
+                    <strong>{t('banners.passiveTitle')}</strong> — {t('banners.passiveDesc')}
                   </span>
                 </div>
                 {config.virtual_sink_id ||
@@ -1085,7 +1123,7 @@ export const App: React.FC = () => {
                       if (sinkId) handleChangeMode('active_virtual_sink', sinkId);
                     }}
                   >
-                    <Zap size={12} /> เปิดใช้งานปรับแต่งเสียงจริง (Activate Active DSP)
+                    <Zap size={12} /> {t('banners.passiveActivateBtn')}
                   </button>
                 ) : (
                   <button
@@ -1094,7 +1132,7 @@ export const App: React.FC = () => {
                     style={{ flexShrink: 0, fontWeight: 600 }}
                     onClick={handleInstallDriver}
                   >
-                    {installingDriver ? 'Installing Driver...' : 'ติดตั้ง Virtual Driver'}
+                    {installingDriver ? t('banners.installingDriver') : t('banners.passiveInstallBtn')}
                   </button>
                 )}
               </div>
@@ -1186,6 +1224,8 @@ export const App: React.FC = () => {
               config={config}
               snapshot={snapshot}
               factoryPresets={presets}
+              languagePref={config.language ?? preference}
+              onChangeLanguage={handleChangeLanguage}
               onSaveSettings={handleSaveSettings}
               onSaveProAudio={handleSaveProAudio}
               onToggleAutoCheckUpdates={handleToggleAutoCheckUpdates}
@@ -1209,12 +1249,16 @@ export const App: React.FC = () => {
 
       <footer className="status-footer mono">
         <span>
-          {snapshot.status_message}
-          {snapshot.active_autoswitch_rule ? ` • ${snapshot.active_autoswitch_rule}` : ''}
+          {formatEngineStatus(snapshot, t)}
+          {snapshot.active_autoswitch_rule
+            ? ` • ${formatAutoSwitchLabel(snapshot.active_autoswitch_rule, t)}`
+            : ''}
         </span>
         <span>
-          Resampler: {formatResamplerLabel(config.resampler_quality)} •{' '}
-          {config.destroy_webview_on_close ? 'Zero-WebView Tray ON' : 'Keep-Alive Tray'}
+          {t('status.resamplerLabel', { name: formatResamplerShort(config.resampler_quality, t) })} •{' '}
+          {config.destroy_webview_on_close
+            ? t('status.trayZeroWebview')
+            : t('status.trayKeepAlive')}
         </span>
       </footer>
     </div>

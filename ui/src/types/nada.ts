@@ -251,6 +251,7 @@ export interface HotkeyConfig {
 
 export interface GlobalConfig {
   schema_version?: number;
+  language?: string;
   engine_mode: EngineMode;
   virtual_sink_id: string | null;
   virtual_sink_name: string | null;

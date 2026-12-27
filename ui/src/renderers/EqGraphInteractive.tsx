@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useI18n } from '../i18n';
 import { evalEqResponse, isTauriRuntime } from '../ipc/bridge';
 import {
   AUTOEQ_RT_FREQS,
@@ -130,6 +131,7 @@ export const EqGraphInteractive: React.FC<Props> = ({
   autoEqEnabled,
   disabled = false,
 }) => {
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const draggingRef = useRef<number | null>(null);
@@ -616,13 +618,13 @@ export const EqGraphInteractive: React.FC<Props> = ({
         cursor: disabled ? 'not-allowed' : hoverBandId ? 'grab' : 'crosshair',
         opacity: disabled ? 0.55 : 1,
       }}
-      title="คลิกพื้นที่ว่างเพื่อเพิ่มจุด EQ • ลากจุดหรือใช้ปุ่มลูกศรเพื่อปรับ Hz/dB • หมุนลูกกลิ้งหรือกด +/- ปรับ Q • [ / ] สลับจุด • Space เปิด/ปิด • Delete ลบ"
+      title={t('studio.graphTooltip')}
     >
       <canvas
         ref={canvasRef}
         tabIndex={disabled ? -1 : 0}
         role="application"
-        aria-label="Interactive Parametric EQ Graph (Arrow keys adjust frequency and gain, +/- adjusts Q, [ and ] switch bands, Space toggles band, Delete removes band)"
+        aria-label={t('studio.graphAria')}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={releaseDrag}

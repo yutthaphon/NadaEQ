@@ -453,6 +453,17 @@ pub fn inspect_hrtf_file(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub fn set_language(app: AppHandle, state: State<'_, AppState>, language: String) -> GlobalConfig {
+    let updated = state.engine.update_config(|cfg| {
+        cfg.language = language;
+        cfg.sanitize();
+    });
+    crate::tray::refresh_system_tray(&app, &updated.language);
+    let _ = app.emit("nada://config-updated", &updated);
+    updated
+}
+
+#[tauri::command]
 pub fn get_visualizer_binary(state: State<'_, AppState>) -> Response {
     Response::new(state.engine.encode_visualizer_binary())
 }

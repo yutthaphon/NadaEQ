@@ -11,6 +11,8 @@ import {
   Sliders,
   Sparkles,
 } from 'lucide-react';
+import { useI18n } from '../i18n';
+import { formatDeviceName, formatDeviceStatus } from '../i18n/formatters';
 import { searchHeadphoneCatalog } from '../ipc/bridge';
 import {
   DEFAULT_BINAURAL,
@@ -41,6 +43,7 @@ export const DevicePriorityPanel: React.FC<Props> = ({
   onEditDeviceEq,
   onInstallDriver,
 }) => {
+  const { t } = useI18n();
   const [hpQuery, setHpQuery] = useState('');
   const [hpResults, setHpResults] = useState<HeadphoneEntry[]>([]);
   const [hpLoading, setHpLoading] = useState(false);
@@ -199,15 +202,21 @@ export const DevicePriorityPanel: React.FC<Props> = ({
           )}
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span className="panel-title">Virtual Audio Driver (Microsoft WHQL Signed)</span>
+              <span className="panel-title">{t('devices.driverTitle')}</span>
               <span className={`pill-badge ${virtualCandidates.length > 0 ? 'safe' : 'warn'}`}>
-                {virtualCandidates.length > 0 ? 'VB-CABLE ACTIVE' : 'NOT INSTALLED'}
+                {virtualCandidates.length > 0
+                  ? t('devices.driverActiveBadge')
+                  : t('devices.driverMissingBadge')}
               </span>
             </div>
             <div className="panel-subtitle">
               {virtualCandidates.length > 0
-                ? `พร้อมใช้งาน System-Wide & Per-App DSP: ${virtualCandidates.map((d) => d.friendly_name).join(', ')}`
-                : 'ติดตั้ง VB-Audio Virtual Cable (WHQL ถูกต้องตามมาตรฐาน Windows 10/11 ไม่ต้องปิด Secure Boot) เพื่อเปิดใช้งาน EQ แยกรายแอปเต็มรูปแบบ'}
+                ? t('devices.driverReadyDesc', {
+                    names: virtualCandidates
+                      .map((d) => formatDeviceName(d.device_id, d.friendly_name, t))
+                      .join(', '),
+                  })
+                : t('devices.driverMissingDesc')}
             </div>
           </div>
         </div>
@@ -219,29 +228,30 @@ export const DevicePriorityPanel: React.FC<Props> = ({
         >
           <Download size={13} />
           {installingDriver
-            ? 'Installing WHQL Driver...'
+            ? t('devices.installingBtn')
             : virtualCandidates.length > 0
-              ? 'Re-verify / Select Sink'
-              : 'Install WHQL Virtual Driver (1-Click)'}
+              ? t('devices.reverifyBtn')
+              : t('devices.install1ClickBtn')}
         </button>
       </section>
 
       <section className="rack-panel">
         <div className="panel-header">
           <div className="panel-title-group">
-            <h2 className="panel-title">Device Priority List, Auto-Fallback & Multi-Output Mirroring</h2>
+            <h2 className="panel-title">{t('devices.priorityTitle')}</h2>
             <span className="pill-badge safe">
-              <Shield size={11} /> Anti-Loop Guard ON
+              <Shield size={11} /> {t('devices.antiLoopGuard')}
             </span>
           </div>
           <span className="panel-subtitle">
-            ถอดสายปุ๊บสลับลงอันดับถัดไปใน &lt;50ms • เสียบกลับดึงคืนพร้อม Crossfade 40ms
+            {t('devices.prioritySubtitle')}
           </span>
         </div>
 
         <div className="priority-list">
           {physicalDevices.map((dev, index) => {
             const prof = getOrCreateProfile(dev);
+            const displayName = formatDeviceName(dev.device_id, dev.friendly_name, t);
             const statusClass =
               dev.status === 'active' ? 'safe' : dev.status === 'standby' ? 'accent' : 'warn';
             return (
@@ -253,25 +263,30 @@ export const DevicePriorityPanel: React.FC<Props> = ({
 
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <span style={{ fontWeight: 600 }}>{dev.friendly_name}</span>
+                    <span style={{ fontWeight: 600 }}>{displayName}</span>
                     {dev.is_primary_active && (
-                      <span className="pill-badge safe">PRIMARY ACTIVE</span>
+                      <span className="pill-badge safe">{t('devices.primaryActiveBadge')}</span>
                     )}
-                    <span className={`pill-badge ${statusClass}`}>{dev.status.toUpperCase()}</span>
+                    <span className={`pill-badge ${statusClass}`}>
+                      {formatDeviceStatus(dev.status, t)}
+                    </span>
                     {prof.headphone_autoeq_model && (
                       <span className="pill-badge accent">
                         <Headphones size={10} /> {prof.headphone_autoeq_model}
                       </span>
                     )}
                     {dev.exclusive_active && (
-                      <span className="pill-badge safe">WASAPI EXCLUSIVE LOCKED</span>
+                      <span className="pill-badge safe">{t('devices.exclusiveLockedBadge')}</span>
                     )}
                     {prof.bit_perfect_bypass && (
-                      <span className="pill-badge warn">BIT-PERFECT DIRECT</span>
+                      <span className="pill-badge warn">{t('devices.bitPerfectBadge')}</span>
                     )}
                   </div>
                   <div className="panel-subtitle mono">
-                    {(dev.sample_rate / 1000).toFixed(1)} kHz • Delay Sync: {prof.delay_ms.toFixed(0)} ms
+                    {t('devices.sampleDelayLine', {
+                      khz: (dev.sample_rate / 1000).toFixed(1),
+                      ms: prof.delay_ms.toFixed(0),
+                    })}
                   </div>
                 </div>
 
@@ -283,9 +298,9 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                     onClick={() =>
                       onUpdateDeviceProfile({ ...prof, exclusive_mode: !prof.exclusive_mode })
                     }
-                    title="WASAPI Hardware Exclusive Mode: ส่งสัญญาณตรงข้าม Windows Mixer & APO ไปยัง DAC"
+                    title={t('devices.exclusiveTooltip')}
                   >
-                    Exclusive
+                    {t('devices.exclusiveBtn')}
                   </button>
 
                   <button
@@ -297,9 +312,9 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                         bit_perfect_bypass: !prof.bit_perfect_bypass,
                       })
                     }
-                    title="Pure Direct Bit-Perfect Bypass: ข้าม EQ/FX ทั้งหมดส่งบิตเสียงต้นฉบับตรงถึง DAC"
+                    title={t('devices.bitPerfectTooltip')}
                   >
-                    Bit-Perfect
+                    {t('devices.bitPerfectBtn')}
                   </button>
 
                   <button
@@ -309,16 +324,16 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                     onClick={() =>
                       onUpdateDeviceProfile({ ...prof, mirror_enabled: !prof.mirror_enabled })
                     }
-                    title="ส่งเสียงออกอุปกรณ์นี้พร้อมกับอุปกรณ์หลัก (Dual/Multi-Output Mirroring)"
+                    title={t('devices.mirrorTooltip')}
                   >
-                    <Copy size={11} /> {prof.mirror_enabled ? 'Mirror ON' : 'Mirror'}
+                    <Copy size={11} /> {prof.mirror_enabled ? t('devices.mirrorOn') : t('devices.mirrorOff')}
                   </button>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                    <span className="panel-subtitle mono">Delay</span>
+                    <span className="panel-subtitle mono">{t('devices.delayLabel')}</span>
                     <input
                       type="range"
-                      aria-label={`Delay compensation in milliseconds for ${dev.friendly_name}`}
+                      aria-label={t('devices.delayAria', { name: displayName })}
                       className="studio-slider"
                       style={{ width: 82 }}
                       min={0}
@@ -328,7 +343,7 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                       onChange={(e) =>
                         onUpdateDeviceProfile({ ...prof, delay_ms: parseFloat(e.target.value) })
                       }
-                      title="ชดเชยดีเลย์ 0–500 ms สำหรับซิงค์หูฟังสายกับหูฟัง Bluetooth"
+                      title={t('devices.delayTooltip')}
                     />
                     <span className="mono" style={{ fontSize: 11, width: 42 }}>
                       {Math.round(prof.delay_ms)}ms
@@ -341,7 +356,7 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                   className="btn btn-sm btn-primary"
                   onClick={() => onEditDeviceEq(dev.device_id)}
                 >
-                  <Sliders size={11} /> Master EQ
+                  <Sliders size={11} /> {t('devices.masterEqBtn')}
                 </button>
 
                 {/* Priority Order Controls */}
@@ -349,18 +364,18 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                   <button
                     className="btn btn-sm"
                     disabled={index === 0}
-                    aria-label={`Move ${dev.friendly_name} up in priority`}
+                    aria-label={t('devices.moveUpAria', { name: displayName })}
                     onClick={() => movePriority(dev.device_id, -1)}
-                    title="เลื่อนอันดับความสำคัญขึ้น"
+                    title={t('devices.moveUpTooltip')}
                   >
                     <ArrowUp size={12} />
                   </button>
                   <button
                     className="btn btn-sm"
                     disabled={index === physicalDevices.length - 1}
-                    aria-label={`Move ${dev.friendly_name} down in priority`}
+                    aria-label={t('devices.moveDownAria', { name: displayName })}
                     onClick={() => movePriority(dev.device_id, 1)}
-                    title="เลื่อนอันดับความสำคัญลง"
+                    title={t('devices.moveDownTooltip')}
                   >
                     <ArrowDown size={12} />
                   </button>
@@ -376,31 +391,31 @@ export const DevicePriorityPanel: React.FC<Props> = ({
         <div className="panel-header">
           <div className="panel-title-group">
             <Sparkles size={15} style={{ color: 'var(--sig-autoeq)' }} />
-            <h3 className="panel-title">Headphone AutoEQ Database (Harman Calibration)</h3>
+            <h3 className="panel-title">{t('devices.hpTitle')}</h3>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <select
               className="studio-select"
-              aria-label="Target device for Headphone AutoEQ"
+              aria-label={t('devices.hpTargetAria')}
               value={selectedDevForHp}
               onChange={(e) => setSelectedDevForHp(e.target.value)}
             >
               {!selectedHpDevice && (
-                <option value="">เลือกอุปกรณ์ปลายทาง...</option>
+                <option value="">{t('devices.hpSelectTarget')}</option>
               )}
               {physicalDevices.map((d) => (
                 <option key={d.device_id} value={d.device_id}>
-                  Apply to: {d.friendly_name}
+                  {t('devices.hpApplyTo', { name: formatDeviceName(d.device_id, d.friendly_name, t) })}
                 </option>
               ))}
             </select>
             <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
               <Search size={12} style={{ position: 'absolute', left: 8, color: 'var(--text-muted)' }} />
               <input
-                aria-label="Search Headphone AutoEQ Catalog"
+                aria-label={t('devices.hpSearchAria')}
                 className="studio-input"
                 style={{ paddingLeft: 26, width: 220 }}
-                placeholder="ค้นหารุ่นหูฟัง เช่น HD600, XM5, Tronsmart..."
+                placeholder={t('devices.hpSearchPlaceholder')}
                 value={hpQuery}
                 onChange={(e) => setHpQuery(e.target.value)}
               />
@@ -410,17 +425,17 @@ export const DevicePriorityPanel: React.FC<Props> = ({
 
         {hpError && (
           <div className="pill-badge clip" role="alert" style={{ marginBottom: 8 }}>
-            ค้นหาฐานข้อมูลหูฟังไม่สำเร็จ: {hpError}
+            {t('devices.hpSearchFailed', { error: hpError })}
           </div>
         )}
 
         {hpLoading ? (
           <div className="panel-subtitle mono" style={{ padding: '14px 4px' }}>
-            Searching headphone catalog...
+            {t('devices.hpSearching')}
           </div>
         ) : hpResults.length === 0 ? (
           <div className="panel-subtitle" style={{ padding: '14px 4px' }}>
-            ไม่พบรุ่นหูฟังที่ตรงกับ &ldquo;{hpQuery}&rdquo; — สามารถนำเข้าไฟล์ Equalizer APO หรือ Squig.link CSV ในหน้า EQ Studio ได้
+            {t('devices.hpEmpty', { query: hpQuery })}
           </div>
         ) : (
           <div
@@ -458,12 +473,16 @@ export const DevicePriorityPanel: React.FC<Props> = ({
                   disabled={!selectedHpDevice}
                   title={
                     selectedHpDevice
-                      ? `Apply ${hp.brand} ${hp.model} to ${selectedHpDevice.friendly_name}`
-                      : 'กรุณาเลือกอุปกรณ์ปลายทางก่อน'
+                      ? `${hp.brand} ${hp.model} → ${formatDeviceName(
+                          selectedHpDevice.device_id,
+                          selectedHpDevice.friendly_name,
+                          t,
+                        )}`
+                      : t('devices.hpSelectTarget')
                   }
                   onClick={() => applyHeadphoneProfile(hp)}
                 >
-                  Apply
+                  {t('common.apply')}
                 </button>
               </div>
             ))}

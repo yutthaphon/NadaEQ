@@ -2,12 +2,19 @@ import React, { useState } from 'react';
 import {
   AudioWaveform,
   Cpu,
+  Globe,
   Keyboard,
   Plus,
   ShieldCheck,
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { useI18n } from '../i18n';
+import {
+  formatAutoSwitchLabel,
+  formatBackendWarning,
+  formatPresetName,
+} from '../i18n/formatters';
 import type {
   AutoSwitchRule,
   EngineSnapshot,
@@ -24,6 +31,8 @@ interface Props {
   config: GlobalConfig;
   snapshot: EngineSnapshot;
   factoryPresets: EqProfile[];
+  languagePref: string;
+  onChangeLanguage: (lang: string) => void;
   onSaveSettings: (params: {
     destroyWebviewOnClose: boolean;
     startWithWindows: boolean;
@@ -44,11 +53,14 @@ export const SettingsModal: React.FC<Props> = ({
   config,
   snapshot,
   factoryPresets,
+  languagePref,
+  onChangeLanguage,
   onSaveSettings,
   onSaveProAudio,
   onToggleAutoCheckUpdates,
   onResetDose,
 }) => {
+  const { t, locale, availableLocales } = useI18n();
   const [newExe, setNewExe] = useState('');
   const [newLabel, setNewLabel] = useState('');
   const [newEqPreset, setNewEqPreset] = useState<string>('FPS Footsteps');
@@ -59,6 +71,7 @@ export const SettingsModal: React.FC<Props> = ({
   const resamplerQuality: ResamplerQuality = config.resampler_quality ?? 'fast_cubic';
   const autoSwitchEnabled = Boolean(config.foreground_autoswitch_enabled);
   const autoRules: AutoSwitchRule[] = config.foreground_rules ?? [];
+  const activeLocaleInfo = availableLocales.find((l) => l.code === locale) ?? availableLocales[0];
 
   const push = (
     partial: Partial<{
@@ -106,7 +119,10 @@ export const SettingsModal: React.FC<Props> = ({
     };
     pushPro({
       foregroundAutoswitchEnabled: true,
-      foregroundRules: [...autoRules.filter((r) => r.exe_name.toLowerCase() !== rule.exe_name.toLowerCase()), rule],
+      foregroundRules: [
+        ...autoRules.filter((r) => r.exe_name.toLowerCase() !== rule.exe_name.toLowerCase()),
+        rule,
+      ],
     });
     setNewExe('');
     setNewLabel('');
@@ -120,19 +136,83 @@ export const SettingsModal: React.FC<Props> = ({
           className="pill-badge warn"
           style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)' }}
         >
-          {snapshot.last_warning}
+          {formatBackendWarning(snapshot.last_warning, t)}
         </div>
       )}
+
+      {/* Display Language Studio Card */}
+      <section className="rack-panel">
+        <div className="panel-header" style={{ flexWrap: 'wrap' }}>
+          <div className="panel-title-group">
+            <Globe size={15} style={{ color: 'var(--sig-accent)' }} />
+            <div>
+              <h3 className="panel-title">{t('settings.languageTitle')}</h3>
+              <div className="panel-subtitle">{t('settings.languageSubtitle')}</div>
+            </div>
+          </div>
+          <span className="pill-badge safe mono">
+            {t('settings.languageResolved', {
+              name: activeLocaleInfo ? `${activeLocaleInfo.nativeName} (${activeLocaleInfo.shortLabel})` : locale.toUpperCase(),
+            })}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <label htmlFor="settings-language-select" style={{ fontSize: 12, fontWeight: 600 }}>
+              {t('settings.languageLabel')}
+            </label>
+            <select
+              id="settings-language-select"
+              className="studio-select"
+              value={languagePref}
+              onChange={(e) => onChangeLanguage(e.target.value)}
+            >
+              <option value="auto">{t('settings.languageAuto')}</option>
+              {availableLocales.map((loc) => (
+                <option key={loc.code} value={loc.code}>
+                  {loc.nativeName} ({loc.name})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${languagePref === 'auto' ? 'btn-primary' : ''}`}
+              aria-pressed={languagePref === 'auto'}
+              onClick={() => onChangeLanguage('auto')}
+            >
+              {t('common.auto')}
+            </button>
+            {availableLocales.map((loc) => (
+              <button
+                key={loc.code}
+                type="button"
+                className={`btn btn-sm ${languagePref === loc.code ? 'btn-primary' : ''}`}
+                aria-pressed={languagePref === loc.code}
+                onClick={() => onChangeLanguage(loc.code)}
+              >
+                {loc.shortLabel} • {loc.nativeName}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="panel-subtitle" style={{ marginTop: 8 }}>
+          {t('settings.languageTranslatorHint')}
+        </div>
+      </section>
+
       {/* Feature #5: Foreground App / Game Auto-Profile Switcher */}
       <section className="rack-panel">
         <div className="panel-header" style={{ flexWrap: 'wrap' }}>
           <div className="panel-title-group" style={{ flexWrap: 'wrap' }}>
             <Sparkles size={15} style={{ color: 'var(--sig-autoeq)' }} />
-            <h3 className="panel-title">Foreground App / Game Auto-Profile Switching</h3>
+            <h3 className="panel-title">{t('settings.autoSwitchTitle')}</h3>
             <span className={`pill-badge mono ${snapshot.active_autoswitch_rule ? 'safe' : ''}`}>
               {snapshot.active_autoswitch_rule
-                ? snapshot.active_autoswitch_rule
-                : `Foreground: ${snapshot.foreground_exe ?? 'Desktop'}`}
+                ? formatAutoSwitchLabel(snapshot.active_autoswitch_rule, t)
+                : t('settings.autoSwitchForeground', { exe: snapshot.foreground_exe ?? 'Desktop' })}
             </span>
           </div>
 
@@ -140,25 +220,25 @@ export const SettingsModal: React.FC<Props> = ({
             className={`btn btn-sm ${autoSwitchEnabled ? 'btn-safe active' : 'btn-primary'}`}
             onClick={() => pushPro({ foregroundAutoswitchEnabled: !autoSwitchEnabled })}
           >
-            {autoSwitchEnabled ? 'Auto-Switch ON' : 'Auto-Switch OFF'}
+            {autoSwitchEnabled ? t('settings.autoSwitchOn') : t('settings.autoSwitchOff')}
           </button>
         </div>
 
         <div className="panel-subtitle" style={{ marginBottom: 10 }}>
-          สลับ Alt+Tab เข้าเกมหรือโปรแกรมที่ตั้งไว้ แล้วระบบจะสวมโปรไฟล์ EQ + FX Rack + 7.1 HRTF + AutoEQ ให้อัตโนมัติโดยไม่เขียนทับค่าหลัก
+          {t('settings.autoSwitchSubtitle')}
         </div>
 
         {/* Rule Creator Row */}
         <div className="autoswitch-form">
           <input
             className="studio-input mono"
-            placeholder="exe เช่น valorant-win64-shipping.exe, vlc.exe"
+            placeholder={t('settings.autoSwitchExePlaceholder')}
             value={newExe}
             onChange={(e) => setNewExe(e.target.value)}
           />
           <input
             className="studio-input"
-            placeholder="ชื่อเรียก (เช่น VALORANT)"
+            placeholder={t('settings.autoSwitchLabelPlaceholder')}
             value={newLabel}
             onChange={(e) => setNewLabel(e.target.value)}
           />
@@ -168,10 +248,10 @@ export const SettingsModal: React.FC<Props> = ({
             onChange={(e) => setNewEqPreset(e.target.value)}
             title="EQ Preset"
           >
-            <option value="">EQ: ไม่เปลี่ยน</option>
+            <option value="">{t('settings.autoSwitchEqUnchanged')}</option>
             {factoryPresets.map((p) => (
               <option key={p.name} value={p.name}>
-                EQ: {p.name}
+                EQ: {formatPresetName(p.name, t)}
               </option>
             ))}
           </select>
@@ -181,12 +261,12 @@ export const SettingsModal: React.FC<Props> = ({
             onChange={(e) => setNewFxPreset(e.target.value)}
             title="FX Rack Preset"
           >
-            <option value="">FX: ไม่เปลี่ยน</option>
-            <option value="viper_audiophile">FX: ViPER Audiophile</option>
-            <option value="fxsound_clarity">FX: FxSound Clarity</option>
-            <option value="cinema_3d">FX: Cinema 3D</option>
-            <option value="warm_tube_6n1j">FX: 6N1J Warm Tube</option>
-            <option value="flat">FX: Off / Flat</option>
+            <option value="">{t('settings.autoSwitchFxUnchanged')}</option>
+            <option value="viper_audiophile">{t('settings.fxOptViper')}</option>
+            <option value="fxsound_clarity">{t('settings.fxOptFxSound')}</option>
+            <option value="cinema_3d">{t('settings.fxOptCinema')}</option>
+            <option value="warm_tube_6n1j">{t('settings.fxOptTube')}</option>
+            <option value="flat">{t('settings.fxOptFlat')}</option>
           </select>
           <select
             className="studio-select"
@@ -194,11 +274,11 @@ export const SettingsModal: React.FC<Props> = ({
             onChange={(e) => setNewHrtf(e.target.value)}
             title="Virtual 7.1 HRTF Profile"
           >
-            <option value="">7.1 HRTF: ไม่เปลี่ยน</option>
-            <option value="gaming_fps71">HRTF: Gaming FPS 7.1</option>
-            <option value="cinema_theater71">HRTF: Cinema Theater 7.1</option>
-            <option value="kemar_standard">HRTF: KEMAR Reference</option>
-            <option value="studio_reference">HRTF: Studio Nearfield</option>
+            <option value="">{t('settings.autoSwitchHrtfUnchanged')}</option>
+            <option value="gaming_fps71">{t('settings.hrtfOptFps')}</option>
+            <option value="cinema_theater71">{t('settings.hrtfOptCinema')}</option>
+            <option value="kemar_standard">{t('settings.hrtfOptKemar')}</option>
+            <option value="studio_reference">{t('settings.hrtfOptStudio')}</option>
           </select>
           <select
             className="studio-select"
@@ -206,14 +286,14 @@ export const SettingsModal: React.FC<Props> = ({
             onChange={(e) => setNewAutoEq(e.target.value)}
             title="Real-Time AutoEQ Target"
           >
-            <option value="">AutoEQ: ไม่เปลี่ยน</option>
-            <option value="fps_tactical">AutoEQ: FPS Tactical</option>
-            <option value="warm_cinema">AutoEQ: Warm Cinema</option>
-            <option value="vocal_clarity">AutoEQ: Vocal Clarity</option>
-            <option value="balanced">AutoEQ: Balanced</option>
+            <option value="">{t('settings.autoSwitchAutoEqUnchanged')}</option>
+            <option value="fps_tactical">{t('settings.autoEqOptFps')}</option>
+            <option value="warm_cinema">{t('settings.autoEqOptCinema')}</option>
+            <option value="vocal_clarity">{t('settings.autoEqOptVocal')}</option>
+            <option value="balanced">{t('settings.autoEqOptBalanced')}</option>
           </select>
           <button className="btn btn-sm btn-primary" onClick={handleAddRule}>
-            <Plus size={12} /> Add Rule
+            <Plus size={12} /> {t('settings.addRuleBtn')}
           </button>
         </div>
 
@@ -227,7 +307,7 @@ export const SettingsModal: React.FC<Props> = ({
                 setNewLabel((snapshot.foreground_exe ?? '').replace(/\.exe$/i, ''));
               }}
             >
-              ใช้หน้าต่างล่าสุด: {snapshot.foreground_exe}
+              {t('settings.useLastWindow', { exe: snapshot.foreground_exe })}
             </button>
           </div>
         )}
@@ -243,7 +323,9 @@ export const SettingsModal: React.FC<Props> = ({
                 </div>
                 <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                   {rule.eq_preset_name && (
-                    <span className="pill-badge accent">EQ: {rule.eq_preset_name}</span>
+                    <span className="pill-badge accent">
+                      EQ: {formatPresetName(rule.eq_preset_name, t)}
+                    </span>
                   )}
                   {rule.fx_preset_id && (
                     <span className="pill-badge warn">FX: {rule.fx_preset_id}</span>
@@ -266,11 +348,13 @@ export const SettingsModal: React.FC<Props> = ({
                       })
                     }
                   >
-                    {rule.enabled ? 'ON' : 'OFF'}
+                    {rule.enabled ? t('common.on') : t('common.off')}
                   </button>
                   <button
                     className="btn btn-sm btn-danger"
-                    aria-label={`Delete auto-switch rule for ${rule.display_name || rule.exe_name}`}
+                    aria-label={t('settings.deleteRuleAria', {
+                      name: rule.display_name || rule.exe_name,
+                    })}
                     onClick={() =>
                       pushPro({
                         foregroundRules: autoRules.filter((r) => r.exe_name !== rule.exe_name),
@@ -292,7 +376,7 @@ export const SettingsModal: React.FC<Props> = ({
           <div className="panel-header">
             <div className="panel-title-group">
               <AudioWaveform size={15} style={{ color: 'var(--sig-autoeq)' }} />
-              <h3 className="panel-title">Audiophile Resampler Engine</h3>
+              <h3 className="panel-title">{t('settings.resamplerTitle')}</h3>
             </div>
             <span className="pill-badge accent mono">RUBATO 5.1</span>
           </div>
@@ -300,20 +384,12 @@ export const SettingsModal: React.FC<Props> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {(
               [
-                [
-                  'fast_cubic',
-                  'Fast Sinc-48 (Anti-Aliased)',
-                  'Blackman-Harris 48-Tap Sinc ใช้ CPU ต่ำมาก (<0.2%) เหมาะกับงานทั่วไปและเกมหลายแอป',
-                ],
-                [
-                  'high_sinc128',
-                  'High Precision 128-Tap Sinc',
-                  'Blackman-Harris 128-Tap ลด Aliasing ระดับสตูดิโอ',
-                ],
+                ['fast_cubic', t('settings.resamplerFastTitle'), t('settings.resamplerFastDesc')],
+                ['high_sinc128', t('settings.resamplerHighTitle'), t('settings.resamplerHighDesc')],
                 [
                   'audiophile_sinc256',
-                  'Audiophile 256-Tap Ultra-Linear Sinc',
-                  'Blackman-Harris2 256-Tap Oversampling 256× คมชัดสูงสุดสำหรับ Hi-Res USB DAC',
+                  t('settings.resamplerAudioTitle'),
+                  t('settings.resamplerAudioDesc'),
                 ],
               ] as [ResamplerQuality, string, string][]
             ).map(([q, title, desc]) => (
@@ -343,17 +419,15 @@ export const SettingsModal: React.FC<Props> = ({
           <div className="panel-header">
             <div className="panel-title-group">
               <Cpu size={15} style={{ color: 'var(--sig-accent)' }} />
-              <h3 className="panel-title">Tauri v2 Optimization &amp; System Tray</h3>
+              <h3 className="panel-title">{t('settings.optTitle')}</h3>
             </div>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <div>
-                <div style={{ fontWeight: 600 }}>Zero-WebView Background Mode</div>
-                <div className="panel-subtitle">
-                  ทำลายหน้าต่าง WebView2 เมื่อพับลง Tray คืนแรม UI 100% เหลือเฉพาะ Rust Audio Engine (~15–25 MB)
-                </div>
+                <div style={{ fontWeight: 600 }}>{t('settings.zeroWebviewTitle')}</div>
+                <div className="panel-subtitle">{t('settings.zeroWebviewDesc')}</div>
               </div>
               <input
                 type="checkbox"
@@ -364,8 +438,8 @@ export const SettingsModal: React.FC<Props> = ({
 
             <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <div>
-                <div style={{ fontWeight: 600 }}>Start with Windows</div>
-                <div className="panel-subtitle">เปิดใช้งานอัตโนมัติพร้อม Windows</div>
+                <div style={{ fontWeight: 600 }}>{t('settings.startWindowsTitle')}</div>
+                <div className="panel-subtitle">{t('settings.startWindowsDesc')}</div>
               </div>
               <input
                 type="checkbox"
@@ -376,8 +450,8 @@ export const SettingsModal: React.FC<Props> = ({
 
             <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <div>
-                <div style={{ fontWeight: 600 }}>Start Minimized to Tray</div>
-                <div className="panel-subtitle">เริ่มทำงานเงียบๆ ใน System Tray โดยไม่เด้งหน้าต่าง</div>
+                <div style={{ fontWeight: 600 }}>{t('settings.startMinTitle')}</div>
+                <div className="panel-subtitle">{t('settings.startMinDesc')}</div>
               </div>
               <input
                 type="checkbox"
@@ -388,10 +462,8 @@ export const SettingsModal: React.FC<Props> = ({
 
             <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <div>
-                <div style={{ fontWeight: 600 }}>Auto-Check for Updates on Startup</div>
-                <div className="panel-subtitle">
-                  ตรวจหาเวอร์ชันใหม่จาก GitHub Repository อัตโนมัติเมื่อเปิดโปรแกรม
-                </div>
+                <div style={{ fontWeight: 600 }}>{t('settings.autoUpdateTitle')}</div>
+                <div className="panel-subtitle">{t('settings.autoUpdateDesc')}</div>
               </div>
               <input
                 type="checkbox"
@@ -407,16 +479,16 @@ export const SettingsModal: React.FC<Props> = ({
           <div className="panel-header">
             <div className="panel-title-group">
               <ShieldCheck size={15} style={{ color: 'var(--sig-safe)' }} />
-              <h3 className="panel-title">Hearing Safe Dose Monitor (NIOSH 85 dB)</h3>
+              <h3 className="panel-title">{t('settings.hearingTitle')}</h3>
             </div>
             <button className="btn btn-sm" onClick={onResetDose}>
-              Reset Dose
+              {t('settings.resetDoseBtn')}
             </button>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>เปิดใช้งานตัววัดพลังงานเสียงสะสมถนอมหู</span>
+              <span>{t('settings.hearingEnableLabel')}</span>
               <input
                 type="checkbox"
                 checked={config.hearing_safety.enabled}
@@ -430,7 +502,7 @@ export const SettingsModal: React.FC<Props> = ({
 
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                <span>0 dBFS Headphone Reference SPL</span>
+                <span>{t('settings.refSplLabel')}</span>
                 <span className="mono">{config.hearing_safety.reference_spl_0dbfs} dB SPL</span>
               </div>
               <input
@@ -454,7 +526,7 @@ export const SettingsModal: React.FC<Props> = ({
 
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                <span>Safe 8-Hour Exposure Limit</span>
+                <span>{t('settings.safeLimitLabel')}</span>
                 <span className="mono">{config.hearing_safety.safe_limit_db} dBA</span>
               </div>
               <input
@@ -483,17 +555,17 @@ export const SettingsModal: React.FC<Props> = ({
           <div className="panel-header">
             <div className="panel-title-group">
               <Keyboard size={15} style={{ color: 'var(--sig-warn)' }} />
-              <h3 className="panel-title">Global Hotkeys (In-Game Control)</h3>
+              <h3 className="panel-title">{t('settings.hotkeysTitle')}</h3>
             </div>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {(
               [
-                ['toggle_master_bypass', 'Toggle Global EQ Bypass'],
-                ['toggle_night_mode', 'Toggle Night Mode (LUFS)'],
-                ['toggle_autoeq', 'Toggle Real-Time AutoEQ'],
-                ['cycle_priority_device', 'Cycle Priority Output Device'],
+                ['toggle_master_bypass', t('settings.hotkeyBypass')],
+                ['toggle_night_mode', t('settings.hotkeyNight')],
+                ['toggle_autoeq', t('settings.hotkeyAutoEq')],
+                ['cycle_priority_device', t('settings.hotkeyCycle')],
               ] as const
             ).map(([key, label]) => (
               <div key={key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

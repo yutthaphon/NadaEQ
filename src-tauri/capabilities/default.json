@@ -38,6 +38,7 @@
     "allow-set-rta-active",
     "allow-set-test-signal",
     "allow-install-virtual-driver",
+    "allow-set-language",
     "allow-get-visualizer-binary",
     "allow-minimize-to-tray"
   ]

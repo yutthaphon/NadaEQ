@@ -1,6 +1,7 @@
 pub mod autostart;
 mod commands;
 mod hotkeys;
+pub mod i18n;
 mod tray;
 pub mod updater;
 
@@ -523,12 +524,13 @@ pub fn run() {
             commands::set_rta_active,
             commands::set_test_signal,
             commands::install_virtual_driver,
+            commands::set_language,
             commands::get_visualizer_binary,
             commands::minimize_to_tray,
         ])
         .setup(move |app| {
             let handle = app.handle();
-            tray::build_system_tray(handle)?;
+            tray::build_system_tray(handle, &initial_config.language)?;
             let hk_warnings = hotkeys::apply_hotkeys(handle, &initial_config.hotkeys);
             if !hk_warnings.is_empty() {
                 engine.set_warning(Some(hk_warnings.join("; ")));

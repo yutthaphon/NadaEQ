@@ -592,7 +592,7 @@ pub fn run() {
                 tray::ensure_main_window(handle);
             }
 
-            if initial_config.auto_check_updates {
+            if !cfg!(feature = "ms-store") && initial_config.auto_check_updates {
                 let upd_handle = handle.clone();
                 let upd_cache = Arc::clone(&update_cache_setup);
                 let _ = thread::Builder::new()

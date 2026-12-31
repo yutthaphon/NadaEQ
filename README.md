@@ -231,3 +231,9 @@ cargo test --workspace
 - **[`nnnoiseless`](https://github.com/jneem/nnnoiseless)** (`BSD-3-Clause`) — Pure-Rust RNNoise recurrent neural network denoiser for Mic AI Studio
 - **[`rtrb`](https://github.com/mgeier/rtrb)** (`MIT / Apache-2.0`) — Wait-free SPSC ring buffers between real-time audio threads
 - **[VB-Audio Virtual Cable](https://vb-audio.com/Cable/)** — Microsoft WHQL-signed virtual audio cable driver (fetched & SHA-256 verified via `scripts/fetch-assets.ps1`)
+
+---
+
+## Code Signing Policy & Privacy
+- **Code Signing Policy**: Free code signing on Windows for standalone open-source releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Signed installers are built reproducibly via GitHub Actions from this public repository. Microsoft Store MSIX packages are signed by Microsoft during Store certification.
+- **Privacy Policy**: NadaEQ processes audio 100% locally in RAM with zero audio recording, telemetry, or analytics. See [PRIVACY.md](PRIVACY.md) and [https://yutthaphon.github.io/NadaEQ/privacy.html](https://yutthaphon.github.io/NadaEQ/privacy.html).

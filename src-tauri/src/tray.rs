@@ -131,6 +131,7 @@ fn build_tray_menu(app: &AppHandle, lang_pref: &str) -> tauri::Result<Menu<tauri
         true,
         None::<&str>,
     )?;
+    #[cfg(not(feature = "ms-store"))]
     let check_updates_item = MenuItem::with_id(
         app,
         "check_updates",
@@ -146,7 +147,8 @@ fn build_tray_menu(app: &AppHandle, lang_pref: &str) -> tauri::Result<Menu<tauri
         None::<&str>,
     )?;
 
-    Menu::with_items(
+    #[cfg(not(feature = "ms-store"))]
+    return Menu::with_items(
         app,
         &[
             &open_item,
@@ -160,6 +162,23 @@ fn build_tray_menu(app: &AppHandle, lang_pref: &str) -> tauri::Result<Menu<tauri
             &sep2,
             &switch_lang_item,
             &check_updates_item,
+            &quit_item,
+        ],
+    );
+    #[cfg(feature = "ms-store")]
+    Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &bypass_item,
+            &cycle_dev_item,
+            &sep1,
+            &p_flat,
+            &p_harman,
+            &p_fps,
+            &p_night,
+            &sep2,
+            &switch_lang_item,
             &quit_item,
         ],
     )
@@ -212,7 +231,7 @@ pub fn build_system_tray(app: &AppHandle, lang_pref: &str) -> tauri::Result<()> 
                 refresh_system_tray(app, &updated.language);
                 let _ = app.emit("nada://config-updated", &updated);
             }
-            "check_updates" => {
+            "check_updates" if !cfg!(feature = "ms-store") => {
                 let st = app.state::<AppState>();
                 *st.pending_tab.lock() = Some("about".to_string());
                 ensure_main_window(app);

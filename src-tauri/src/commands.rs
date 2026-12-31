@@ -29,6 +29,7 @@ pub struct AppAboutInfo {
     pub rust_edition: &'static str,
     pub tauri_version: &'static str,
     pub arch: &'static str,
+    pub is_ms_store: bool,
 }
 
 #[tauri::command]
@@ -47,6 +48,7 @@ pub fn get_app_about_info() -> AppAboutInfo {
         rust_edition: "Rust 2024",
         tauri_version: tauri::VERSION,
         arch: std::env::consts::ARCH,
+        is_ms_store: cfg!(feature = "ms-store"),
     }
 }
 
@@ -66,6 +68,7 @@ pub fn open_external_url(url: String) -> Result<(), String> {
                 | "https://github.com/yutthaphon/NadaEQ/releases/latest"
                 | "https://github.com/yutthaphon/NadaEQ/issues"
                 | "https://yutthaphon.github.io/NadaEQ/"
+                | "https://yutthaphon.github.io/NadaEQ/privacy.html"
         ) || trimmed.starts_with("https://github.com/yutthaphon/NadaEQ/releases/tag/")
             || trimmed.starts_with("https://github.com/yutthaphon/NadaEQ/releases/download/"));
     if !allowed {
@@ -89,6 +92,28 @@ pub async fn check_for_updates(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<updater::UpdateCheckResult, String> {
+    if cfg!(feature = "ms-store") {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let res = updater::UpdateCheckResult {
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            latest_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            release_name: None,
+            update_available: false,
+            release_url: updater::DEFAULT_RELEASES_URL.to_string(),
+            download_url: None,
+            asset_name: None,
+            asset_size_bytes: None,
+            release_notes: None,
+            published_at: None,
+            checked_at_unix: now,
+            error: None,
+        };
+        *state.update_cache.lock() = Some(res.clone());
+        return Ok(res);
+    }
     let res = tauri::async_runtime::spawn_blocking(updater::fetch_latest_github_release)
         .await
         .map_err(|e| format!("Update check worker error: {e}"))?;
@@ -407,6 +432,19 @@ pub async fn install_virtual_driver(
 ) -> Result<EngineSnapshot, String> {
     let engine = std::sync::Arc::clone(&state.engine);
     tauri::async_runtime::spawn_blocking(move || {
+        if cfg!(feature = "ms-store") {
+            if let Some((sink_id, sink_name)) =
+                nada_audio::driver_installer::find_active_vbcable_render_endpoint()
+            {
+                engine.update_config(|cfg| {
+                    cfg.virtual_sink_id = Some(sink_id.clone());
+                    cfg.virtual_sink_name = Some(sink_name.clone());
+                    cfg.device_priority.retain(|id| id != &sink_id);
+                });
+                return Ok(engine.snapshot());
+            }
+            return Err("Microsoft Store edition does not bundle third-party kernel drivers. Per-App Mixer, Physical Output EQ/FX, Spatial 7.1, and AI Mic Studio work natively without extra drivers.".to_string());
+        }
         let (sink_id, sink_name) =
             nada_audio::driver_installer::install_vbcable_with_elevation()?;
         engine.update_config(|cfg| {

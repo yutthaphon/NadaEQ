@@ -869,7 +869,7 @@ export const App: React.FC = () => {
     );
   }
 
-  const hasUpdate = Boolean(updateStatus?.update_available && updateStatus.latest_version);
+  const hasUpdate = !aboutInfo?.is_ms_store && Boolean(updateStatus?.update_available && updateStatus.latest_version);
   const showUpdateBanner =
     hasUpdate &&
     !dismissedUpdateBanner &&
@@ -1201,6 +1201,7 @@ export const App: React.FC = () => {
               config={config}
               snapshot={snapshot}
               installingDriver={installingDriver}
+              isMsStore={Boolean(aboutInfo?.is_ms_store)}
               onSetPriority={handleSetPriority}
               onUpdateDeviceProfile={handleUpdateDeviceProfile}
               onEditDeviceEq={(id) => {
@@ -1228,7 +1229,7 @@ export const App: React.FC = () => {
               onChangeLanguage={handleChangeLanguage}
               onSaveSettings={handleSaveSettings}
               onSaveProAudio={handleSaveProAudio}
-              onToggleAutoCheckUpdates={handleToggleAutoCheckUpdates}
+              onToggleAutoCheckUpdates={aboutInfo?.is_ms_store ? undefined : handleToggleAutoCheckUpdates}
               onResetDose={handleResetDose}
             />
           )}

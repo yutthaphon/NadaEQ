@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy &amp; Code Signing Policy — NadaEQ</title>
+    <meta
+      name="description"
+      content="Privacy policy and SignPath Foundation open-source code signing policy for NadaEQ Windows audio studio."
+    />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <style>
+      :root {
+        --bg: #0a0c10;
+        --panel: #11151d;
+        --border: #253042;
+        --text: #e6edf7;
+        --muted: #9aa7ba;
+        --accent: #38bdf8;
+        --safe: #10b981;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.65;
+      }
+      main {
+        max-width: 820px;
+        margin: 40px auto;
+        padding: 32px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+      }
+      h1 { margin-top: 0; font-size: 1.8rem; }
+      h2 { margin-top: 1.8rem; font-size: 1.2rem; color: var(--accent); }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      code {
+        background: #1a2130;
+        padding: 2px 6px;
+        border-radius: 4px;
+        font-size: 0.92em;
+      }
+      .meta { color: var(--muted); font-size: 0.92rem; margin-bottom: 1.5rem; }
+      .badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(16, 185, 129, 0.14);
+        color: var(--safe);
+        font-size: 0.82rem;
+        font-weight: 600;
+      }
+      hr { border: none; border-top: 1px solid var(--border); margin: 2rem 0; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p><a href="./">&larr; Back to NadaEQ Home</a></p>
+      <h1>Privacy Policy &amp; Code Signing Policy</h1>
+      <p class="meta">
+        NadaEQ (MIT Open Source) &middot; Author: Yutthaphon Inchaiya &middot; Last updated: December 31, 2026 &nbsp;<span class="badge">100% Local Processing</span>
+      </p>
+
+      <h2>1. Data We Do Not Collect</h2>
+      <ul>
+        <li><strong>No audio recording or upload:</strong> All real-time EQ, psychoacoustic FX, binaural spatialization, spectrum analysis, loudness metering, and RNNoise microphone denoising run strictly in local RAM. NadaEQ never records, saves, or uploads system or microphone audio.</li>
+        <li><strong>No telemetry, analytics, or ads:</strong> NadaEQ contains no tracking SDKs, crash-upload services, advertising, or user accounts.</li>
+        <li><strong>No personal data collection:</strong> NadaEQ does not collect names, emails, location, contacts, or browsing activity.</li>
+      </ul>
+
+      <h2>2. Local Configuration Storage</h2>
+      <p>
+        Settings, presets, device priority rules, and crash-safe audio watchdog journals are saved strictly on your PC inside
+        <code>%APPDATA%\NadaEQ\config.json</code> (with <code>.json.bak</code> backups) and
+        <code>%APPDATA%\NadaEQ\watchdog_state.json</code>. You can delete them at any time.
+      </p>
+
+      <h2>3. Network Access</h2>
+      <ul>
+        <li><strong>Microsoft Store Edition:</strong> Does not contact GitHub or any external update server. Updates are handled exclusively by the Microsoft Store.</li>
+        <li><strong>Standalone GitHub / SourceForge Edition:</strong> Optionally checks <code>api.github.com/repos/yutthaphon/NadaEQ/releases/latest</code> over HTTPS via Windows WinHTTP solely to notify you of newer releases. You can disable this in Settings.</li>
+      </ul>
+
+      <h2>4. Code Signing Policy (SignPath Foundation)</h2>
+      <p>
+        Free code signing on Windows for standalone open-source releases is provided by
+        <a href="https://signpath.io/" target="_blank" rel="noopener noreferrer">SignPath.io</a>,
+        certificate by
+        <a href="https://signpath.org/" target="_blank" rel="noopener noreferrer">SignPath Foundation</a>.
+        All signed binaries are built reproducibly from the public
+        <a href="https://github.com/yutthaphon/NadaEQ" target="_blank" rel="noopener noreferrer">yutthaphon/NadaEQ</a>
+        repository via GitHub Actions. Microsoft Store MSIX packages are signed by Microsoft during Store certification.
+      </p>
+
+      <h2>5. Contact</h2>
+      <p>
+        For privacy questions or bug reports, please open an issue on
+        <a href="https://github.com/yutthaphon/NadaEQ/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>.
+      </p>
+
+      <hr />
+      <h2>นโยบายความเป็นส่วนตัว (ภาษาไทย)</h2>
+      <p>
+        <strong>NadaEQ</strong> ประมวลผลเสียงทั้งหมดภายในหน่วยความจำ (RAM) บนเครื่อง Windows ของคุณ 100%
+        ไม่มีการบันทึกหรือส่งเสียงออกนอกเครื่อง ไม่มี Telemetry, Analytics, โฆษณา หรือบัญชีผู้ใช้
+        การตั้งค่าทั้งหมดเก็บไว้เฉพาะในเครื่องที่ <code>%APPDATA%\NadaEQ\config.json</code>
+        และรุ่น Microsoft Store จะไม่มีการเชื่อมต่อไปยังเซิร์ฟเวอร์อัปเดตภายนอก (อัปเดตผ่าน Microsoft Store เท่านั้น)
+      </p>
+    </main>
+  </body>
+</html>

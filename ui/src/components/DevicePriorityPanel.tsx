@@ -28,6 +28,7 @@ interface Props {
   config: GlobalConfig;
   snapshot: EngineSnapshot;
   installingDriver: boolean;
+  isMsStore?: boolean;
   onSetPriority: (priorityIds: string[]) => void;
   onUpdateDeviceProfile: (profile: DeviceProfile) => void;
   onEditDeviceEq: (deviceId: string) => void;
@@ -38,6 +39,7 @@ export const DevicePriorityPanel: React.FC<Props> = ({
   config,
   snapshot,
   installingDriver,
+  isMsStore = false,
   onSetPriority,
   onUpdateDeviceProfile,
   onEditDeviceEq,
@@ -193,47 +195,51 @@ export const DevicePriorityPanel: React.FC<Props> = ({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {/* WHQL Virtual Audio Driver Manager (VB-Audio Virtual Cable 1-Click Installer) */}
-      <section className="rack-panel driver-banner">
-        <div className="panel-title-group">
-          {virtualCandidates.length > 0 ? (
-            <CheckCircle2 size={16} style={{ color: 'var(--sig-safe)' }} />
-          ) : (
-            <Download size={16} style={{ color: 'var(--sig-accent)' }} />
-          )}
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span className="panel-title">{t('devices.driverTitle')}</span>
-              <span className={`pill-badge ${virtualCandidates.length > 0 ? 'safe' : 'warn'}`}>
+      {(!isMsStore || virtualCandidates.length > 0) && (
+        <section className="rack-panel driver-banner">
+          <div className="panel-title-group">
+            {virtualCandidates.length > 0 ? (
+              <CheckCircle2 size={16} style={{ color: 'var(--sig-safe)' }} />
+            ) : (
+              <Download size={16} style={{ color: 'var(--sig-accent)' }} />
+            )}
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="panel-title">{t('devices.driverTitle')}</span>
+                <span className={`pill-badge ${virtualCandidates.length > 0 ? 'safe' : 'warn'}`}>
+                  {virtualCandidates.length > 0
+                    ? t('devices.driverActiveBadge')
+                    : t('devices.driverMissingBadge')}
+                </span>
+              </div>
+              <div className="panel-subtitle">
                 {virtualCandidates.length > 0
-                  ? t('devices.driverActiveBadge')
-                  : t('devices.driverMissingBadge')}
-              </span>
-            </div>
-            <div className="panel-subtitle">
-              {virtualCandidates.length > 0
-                ? t('devices.driverReadyDesc', {
-                    names: virtualCandidates
-                      .map((d) => formatDeviceName(d.device_id, d.friendly_name, t))
-                      .join(', '),
-                  })
-                : t('devices.driverMissingDesc')}
+                  ? t('devices.driverReadyDesc', {
+                      names: virtualCandidates
+                        .map((d) => formatDeviceName(d.device_id, d.friendly_name, t))
+                        .join(', '),
+                    })
+                  : t('devices.driverMissingDesc')}
+              </div>
             </div>
           </div>
-        </div>
 
-        <button
-          className={`btn ${virtualCandidates.length > 0 ? 'btn-sm' : 'btn-primary'}`}
-          disabled={installingDriver}
-          onClick={onInstallDriver}
-        >
-          <Download size={13} />
-          {installingDriver
-            ? t('devices.installingBtn')
-            : virtualCandidates.length > 0
-              ? t('devices.reverifyBtn')
-              : t('devices.install1ClickBtn')}
-        </button>
-      </section>
+          {!isMsStore && (
+            <button
+              className={`btn ${virtualCandidates.length > 0 ? 'btn-sm' : 'btn-primary'}`}
+              disabled={installingDriver}
+              onClick={onInstallDriver}
+            >
+              <Download size={13} />
+              {installingDriver
+                ? t('devices.installingBtn')
+                : virtualCandidates.length > 0
+                  ? t('devices.reverifyBtn')
+                  : t('devices.install1ClickBtn')}
+            </button>
+          )}
+        </section>
+      )}
 
       <section className="rack-panel">
         <div className="panel-header">

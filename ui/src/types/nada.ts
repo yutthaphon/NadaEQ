@@ -337,6 +337,7 @@ export interface AppAboutInfo {
   rust_edition: string;
   tauri_version: string;
   arch: string;
+  is_ms_store?: boolean;
 }
 
 export interface UpdateCheckResult {

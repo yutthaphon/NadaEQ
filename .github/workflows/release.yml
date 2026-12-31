@@ -1,0 +1,54 @@
+name: Build & Release Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2"
+
+      - name: Fetch and verify SHA-256 pinned WHQL VB-Cable driver assets
+        shell: pwsh
+        run: ./scripts/fetch-assets.ps1
+
+      - name: Install UI dependencies and build frontend
+        working-directory: ui
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Run Clippy and Rust workspace tests
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Build Tauri NSIS installer
+        run: .\ui\node_modules\.bin\tauri.exe build --bundles nsis
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nadaeq-windows-nsis
+          path: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: warn

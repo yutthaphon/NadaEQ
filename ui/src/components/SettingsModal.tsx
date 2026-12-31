@@ -460,17 +460,19 @@ export const SettingsModal: React.FC<Props> = ({
               />
             </label>
 
-            <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <div>
-                <div style={{ fontWeight: 600 }}>{t('settings.autoUpdateTitle')}</div>
-                <div className="panel-subtitle">{t('settings.autoUpdateDesc')}</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={config.auto_check_updates ?? true}
-                onChange={(e) => onToggleAutoCheckUpdates?.(e.target.checked)}
-              />
-            </label>
+            {onToggleAutoCheckUpdates && (
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <div>
+                  <div style={{ fontWeight: 600 }}>{t('settings.autoUpdateTitle')}</div>
+                  <div className="panel-subtitle">{t('settings.autoUpdateDesc')}</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.auto_check_updates ?? true}
+                  onChange={(e) => onToggleAutoCheckUpdates?.(e.target.checked)}
+                />
+              </label>
+            )}
           </div>
         </section>
 

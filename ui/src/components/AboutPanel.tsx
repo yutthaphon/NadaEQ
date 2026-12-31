@@ -65,6 +65,7 @@ const FALLBACK_ABOUT: AppAboutInfo = {
   rust_edition: 'Rust 2024',
   tauri_version: '2.13.0',
   arch: 'x86_64',
+  is_ms_store: false,
 };
 
 const OPEN_SOURCE_CREDITS: {
@@ -207,6 +208,7 @@ export const AboutPanel: React.FC<Props> = ({
       </section>
 
       {/* Software Update Checker Panel */}
+      {!info.is_ms_store && (
       <section className="rack-panel">
         <div className="panel-header" style={{ flexWrap: 'wrap', gap: 8 }}>
           <div className="panel-title-group">
@@ -328,6 +330,7 @@ export const AboutPanel: React.FC<Props> = ({
           </div>
         )}
       </section>
+      )}
 
       {/* 2-Column Specification & Open-Source Credits */}
       <div className="about-grid">

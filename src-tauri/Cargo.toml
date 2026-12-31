@@ -15,6 +15,7 @@ path = "src/main.rs"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+ms-store = ["custom-protocol"]
 
 [build-dependencies]
 tauri-build.workspace = true
